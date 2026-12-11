@@ -125,8 +125,8 @@ export async function POST(req: Request) {
   ]);
   const carByKakao = kakaoCar.filter(Boolean).length;
   net.car = net.car.map((v, i) => kakaoCar[i] ?? v);
-  if (carByKakao && mode === "car") notes.splice(notes.indexOf(area.note ?? ""), area.note ? 1 : 0, "The outline is drawn from OpenStreetMap roads (no traffic); each home's car time is from Kakao Navi.");
-  if (carByKakao) notes.push(`Car times: Kakao Navi with current traffic for ${carByKakao} of ${homes.length} homes${carByKakao < homes.length ? " (farther than 10 km: OpenStreetMap, no traffic)" : ""}.`);
+  if (carByKakao && mode === "car" && area.note) notes[notes.indexOf(area.note)] = "The area outline uses OpenStreetMap roads (no traffic); each home's car time is from Kakao Navi.";
+  if (carByKakao && carByKakao < homes.length) notes.push(`Car times use Kakao Navi live traffic for ${carByKakao} of ${homes.length} homes; homes farther than 10 km use OpenStreetMap roads (no traffic).`);
   const failed = roadModes.filter((m) => homes.length && net[m].every((x) => x === null));
   if (failed.length) notes.push(`Could not get road-network times for ${failed.join(", ")}; showing time bands instead.`);
   let list = homes.map((h, i) => {

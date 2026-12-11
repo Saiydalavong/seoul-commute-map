@@ -147,7 +147,7 @@ export async function valhallaIsochrones(lat: number, lng: number, mode: Mode, t
   }
   return sorted.map((minutes) => ({
     minutes,
-    area: { polygons: byTime.get(minutes) ?? [], method: "valhalla", note: "Free-flow estimate from OpenStreetMap roads (no live traffic)." },
+    area: { polygons: byTime.get(minutes) ?? [], method: "valhalla", note: "The area outline uses OpenStreetMap roads, without live traffic." },
   }));
 }
 
@@ -467,7 +467,7 @@ function transitCircle(lat: number, lng: number, minutes: number, odsayAvailable
     ring.push([p.lng, p.lat]);
   }
   const note = odsayAvailable
-    ? "Transit: the area and the list times (~) are rough estimates (about 18 km/h door to door). Click a home for its real ODsay subway and bus route."
+    ? "Transit: the area and the list times (~) are rough estimates (about 18 km/h door to door). Click a home for its real subway and bus route."
     : "Transit: rough circle. Add an ODsay key for real subway and bus times.";
   return { area: { polygons: [[ring]], method: "estimate", note }, rays: null, kmh };
 }

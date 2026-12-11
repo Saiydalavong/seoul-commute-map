@@ -89,12 +89,12 @@ function modeTime(h: Home, m: Mode, tr: Trips | "loading" | undefined, bands: nu
   const t = tr && tr !== "loading" ? tr[m] : undefined;
   // ODsay answers "walk" for trips under 700 m; the home's network walk time is the better number there.
   if (m === "transit" && t?.detail?.startsWith("Walk (under") && h.exact?.walk && h.commute.walk != null)
-    return { text: `${h.commute.walk} min`, km: h.km?.walk ?? undefined, detail: "Walk (under 700 m)", how: "road network (walk)" };
-  if (t) return { text: `${t.minutes} min`, km: t.km, detail: t.detail, how: t.source === "odsay" ? "ODsay route" : t.source === "kakao" ? "Kakao Navi, traffic now" : "road network" };
+    return { text: `${h.commute.walk} min`, km: h.km?.walk ?? undefined, detail: "Walk (under 700 m)", how: "OpenStreetMap roads (walk)" };
+  if (t) return { text: `${t.minutes} min`, km: t.km, detail: t.detail, how: t.source === "odsay" ? "ODsay route" : t.source === "kakao" ? "Kakao Navi, live traffic" : "OpenStreetMap roads" };
   if (h.exact?.[m] && h.commute[m] != null)
-    return { text: `${h.commute[m]} min`, km: h.km?.[m] ?? undefined, how: m === "car" && h.src?.car === "kakao" ? "Kakao Navi, traffic now" : "road network" };
-  if (m === "transit" && tr === "loading") return { text: "…", how: "getting the ODsay route" };
-  return { text: bandText(h.commute[m], bands, m), how: m === "transit" ? "estimate" : "time band" };
+    return { text: `${h.commute[m]} min`, km: h.km?.[m] ?? undefined, how: m === "car" && h.src?.car === "kakao" ? "Kakao Navi, live traffic" : "OpenStreetMap roads" };
+  if (m === "transit" && tr === "loading") return { text: "…", how: "loading the ODsay route" };
+  return { text: bandText(h.commute[m], bands, m), how: m === "transit" ? "rough estimate" : "time band" };
 }
 type Result = {
   mode: Mode;
@@ -127,6 +127,7 @@ const TYPE_HEX: Record<HousingType, string> = { apartment: "#007AFF", villa: "#F
 /** 만원 → "8억 2,500만" */
 function won(manwon?: number | null): string {
   if (manwon == null || !Number.isFinite(manwon)) return "–";
+  if (manwon === 0) return "0";
   const eok = Math.floor(manwon / 10000);
   const rest = Math.round(manwon % 10000);
   if (!eok) return `${rest.toLocaleString()}만`;
@@ -134,15 +135,25 @@ function won(manwon?: number | null): string {
 }
 
 /** List chip: exact network minutes, "~" for the transit estimate, "≤" for a time band. */
+/** ["202611", "202610"] → "Oct – Nov 2026" (or "Dec 2025 – Jan 2026"). */
+function monthRange(months: string[]): string {
+  if (!months.length) return "";
+  const M = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const f = (ym: string) => ({ m: M[Number(ym.slice(4)) - 1], y: ym.slice(0, 4) });
+  const a = f(months[months.length - 1]), b = f(months[0]);
+  if (months.length === 1) return `${a.m} ${a.y}`;
+  return a.y === b.y ? `${a.m} – ${b.m} ${b.y}` : `${a.m} ${a.y} – ${b.m} ${b.y}`;
+}
+
 function chipText(h: Home, m: Mode, bands: number[] | undefined): string {
-  if (h.exact?.[m] && h.commute[m] != null) return `${h.commute[m]}′`;
+  if (h.exact?.[m] && h.commute[m] != null) return `${h.commute[m]} min`;
   return bandText(h.commute[m], bands, m);
 }
 
 function bandText(min: number | null, bands: number[] | undefined, mode: Mode): string {
-  if (mode === "transit") return min == null ? "–" : `~${min}′`;
-  if (min == null) return bands?.length ? `>${bands[bands.length - 1]}′` : "–";
-  return `≤${min}′`;
+  if (mode === "transit") return min == null ? "–" : `~${min} min`;
+  if (min == null) return bands?.length ? `>${bands[bands.length - 1]} min` : "–";
+  return `≤${min} min`;
 }
 
 export default function Page() {
@@ -271,7 +282,7 @@ export default function Page() {
     workMarker.current?.setMap(null);
     workMarker.current = new maps.CustomOverlay({
       position: new maps.LatLng(work.lat, work.lng),
-      content: `<div class="work-pin">🏢 ${escapeHtml(work.name)}</div>`,
+      content: `<div class="work-pin">💼 ${escapeHtml(work.name)}</div>`,
       xAnchor: 0,
       yAnchor: 0,
       zIndex: 1000,
@@ -637,7 +648,7 @@ export default function Page() {
             setHi={setYearMax}
             name="built year"
             text={(lo, hi) => (yearMin == null && yearMax == null ? "Any year" : `${yearMin == null ? `${lo} or older` : lo} – ${hi}`)}
-            note={(lo, hi) => yearMin == null && yearMax == null ? "drag to filter" : `${THIS_YEAR - hi}–${THIS_YEAR - lo}${yearMin == null ? "+" : ""} years old`}
+            note={(lo, hi) => yearMin == null && yearMax == null ? "Drag to set a range" : `${THIS_YEAR - hi}–${THIS_YEAR - lo}${yearMin == null ? "+" : ""} years old`}
           />
     </>
   );
@@ -724,7 +735,7 @@ export default function Page() {
             </div>
           )}
           <p className="sub">Or click the map to drop a pin.</p>
-          {work && <div className="work">🏢 <b>{work.name}</b> · {work.address}</div>}
+          {work && <div className="work">💼 <b>{work.name}</b> · {work.address}</div>}
         </div>
 
         <button className="go" disabled={!work || loading || !types.length} onClick={explore}>
@@ -745,10 +756,10 @@ export default function Page() {
                     <b>{s.buildings.toLocaleString()}</b>
                     {result.housingSource === "molit" ? (
                       <>
-                        buildings · {s.deals} deals
-                        <div>Sale {won(s.medianSale)}</div>
-                        <div>Jeonse {won(s.medianJeonse)}</div>
-                        <div>Monthly {won(s.medianMonthlyRent)}</div>
+                        buildings · {s.deals.toLocaleString()} deals
+                        <div>🏷️ Buy {won(s.medianSale)}</div>
+                        <div>🔑 Jeonse {won(s.medianJeonse)}</div>
+                        <div>📅 Rent {won(s.medianMonthlyRent)}/mo</div>
                       </>
                     ) : (
                       "complexes"
@@ -759,13 +770,13 @@ export default function Page() {
             <div className="notes">
               <p>
                 {MODE_INFO[result.mode].icon} {result.minutes} min area · districts: {result.districts.join(", ") || "–"}
-                {result.housingSource === "molit" && ` · deals from ${result.months[result.months.length - 1]}–${result.months[0]}`}
+                {result.housingSource === "molit" && ` · deals ${monthRange(result.months)}`}
               </p>
               {result.notes.map((n, i) => (
                 <p key={i}>{n}</p>
               ))}
-              <p>🚗 Car times are Kakao Navi with current traffic. 🛵 🚶 are OpenStreetMap road times. 🚇 "~" is an estimate; click a home for its ODsay route.</p>
-              <p>Zoom in on the map to see prices on the pins{deal === "monthly" ? " (deposit/rent)" : ""}.</p>
+              <p>Times: 🚗 Kakao Navi with live traffic · 🛵 🚶 OpenStreetMap roads · 🚇 "~" is a rough estimate, click a home for the real route.</p>
+              <p>Zoom in on the map to see prices on the pins{deal === "monthly" ? " (deposit / rent)" : ""}.</p>
             </div>
             <div className="toolbar">
               <span>
@@ -794,9 +805,9 @@ export default function Page() {
                     </div>
                     {result.housingSource === "molit" && (
                       <div className="prices">
-                        {h.sale && <span>💰 Sale {won(h.sale.median)} <small>({h.sale.count} deals, {won(h.sale.min)}–{won(h.sale.max)})</small></span>}
-                        {h.jeonse && <span>🔑 Jeonse {won(h.jeonse.median)} <small>({h.jeonse.count})</small></span>}
-                        {h.monthly && <span>📅 Monthly {won(h.monthly.medianDeposit)} / {won(h.monthly.medianRent)} <small>({h.monthly.count})</small></span>}
+                        {h.sale && <span>🏷️ Buy {won(h.sale.median)} <small>({h.sale.count} deals, {won(h.sale.min)} – {won(h.sale.max)})</small></span>}
+                        {h.jeonse && <span>🔑 Jeonse {won(h.jeonse.median)} <small>({h.jeonse.count} deals)</small></span>}
+                        {h.monthly && <span>📅 Monthly {won(h.monthly.medianDeposit)} / {won(h.monthly.medianRent)} <small>({h.monthly.count} deals)</small></span>}
                       </div>
                     )}
                     <div className="commute">
@@ -885,7 +896,7 @@ export default function Page() {
               </span>
             ))}
             {cmpHomes.length < 2 ? (
-              <em>Choose one more home to compare</em>
+              <em>Pick one more home to compare</em>
             ) : (
               <button className="cmpgo" onClick={() => setShowCompare(true)}>Compare</button>
             )}
@@ -1032,9 +1043,9 @@ function DetailSheet(p: {
     ["📍", "Area", `${h.gu} ${h.dong}`.trim()],
     ...(h.medianAreaM2 ? [["📐", "Size", `${m2(h.medianAreaM2)} · ${py(h.medianAreaM2)}`, h.areaMin !== h.areaMax ? `units ${range(h.areaMin, h.areaMax, (x) => x.toFixed(0))} m²` : "usable area"] as Fact] : []),
     ...(h.buildYear ? [["🏗️", "Built", String(h.buildYear), age! <= 0 ? "new" : `${age} years old`] as Fact] : []),
-    ...(h.floorMin != null ? [["🪜", "Floors", range(h.floorMin, h.floorMax, (x) => `${x}F`)!, "of deals"] as Fact] : []),
-    ...(h.subtype === "연립" || h.subtype === "다세대" ? [["🏠", "Kind", h.subtype === "연립" ? "Row house" : h.subtype === "다세대" ? "Multi-family" : h.subtype, h.subtype] as Fact] : []),
-    ["🧾", "Deals", String(h.deals), h.lastDeal ? `last ${h.lastDeal}` : "recent months"],
+    ...(h.floorMin != null ? [["🪜", "Floors", range(h.floorMin, h.floorMax, (x) => `${x}F`)!, "from recent deals"] as Fact] : []),
+    ...(h.subtype === "연립" || h.subtype === "다세대" ? [["🏠", "Building", h.subtype === "연립" ? "Row house" : h.subtype === "다세대" ? "Multi-family" : h.subtype, h.subtype] as Fact] : []),
+    ["🧾", "Deals", String(h.deals), h.lastDeal ? `latest ${h.lastDeal}` : "recent months"],
   ];
   const perPy = h.sale && h.medianAreaM2 ? h.sale.median / (h.medianAreaM2 / PY) : null;
   const KIND_LABEL = { sale: "Buy", jeonse: "Jeonse", monthly: "Monthly" } as const;
@@ -1073,19 +1084,19 @@ function DetailSheet(p: {
           <div className="inset">
             {h.sale && (
               <div className="irow">
-                <span>Buy</span>
+                <span>🏷️ Buy</span>
                 <span className="v"><b>{won(h.sale.median)}</b><small>{won(h.sale.min)} – {won(h.sale.max)} · {h.sale.count} deals{perPy ? ` · ${won(Math.round(perPy))}/평` : ""}</small></span>
               </div>
             )}
             {h.jeonse && (
               <div className="irow">
-                <span>Jeonse</span>
+                <span>🔑 Jeonse</span>
                 <span className="v"><b>{won(h.jeonse.median)}</b><small>{h.jeonse.count} deals</small></span>
               </div>
             )}
             {h.monthly && (
               <div className="irow">
-                <span>Monthly</span>
+                <span>📅 Monthly</span>
                 <span className="v"><b>{won(h.monthly.medianDeposit)} / {won(h.monthly.medianRent)}</b><small>deposit / rent · {h.monthly.count} deals</small></span>
               </div>
             )}
@@ -1101,7 +1112,7 @@ function DetailSheet(p: {
               <div key={i} className="irow deal">
                 <span>
                   <span className={`kd kd-${d.kind}`}>{KIND_LABEL[d.kind]}</span>
-                  <small>{d.date.slice(2).replace(/-/g, ".")} · {d.areaM2.toFixed(0)} m²{d.floor != null ? ` · ${d.floor}F` : ""}{d.contract ? ` · ${d.contract}` : ""}</small>
+                  <small>{d.date} · {d.areaM2.toFixed(0)} m²{d.floor != null ? ` · ${d.floor}F` : ""}{d.contract ? ` · ${d.contract === "갱신" ? "renewal" : d.contract === "신규" ? "new" : d.contract}` : ""}</small>
                 </span>
                 <span className="v"><b>{d.kind === "monthly" ? `${won(d.amount)} / ${won(d.monthly)}` : won(d.amount)}</b></span>
               </div>
