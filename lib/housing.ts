@@ -194,15 +194,16 @@ export async function geocodeBuildings(bs: Building[], limit = 600): Promise<Bui
   // Biggest buildings (most deals) first, so the cap drops the least useful ones.
   const todo = bs.filter((b) => b.dong && b.address).sort((a, b) => b.deals - a.deals).slice(0, limit);
   let i = 0;
+  // Kakao Local refuses sustained bursts, so keep only a few lookups in flight (most repeats hit the cache).
   await Promise.all(
-    Array.from({ length: 10 }, async () => {
+    Array.from({ length: 4 }, async () => {
       while (i < todo.length) {
         const b = todo[i++];
         if (!geoCache.has(b.address)) {
           try {
             geoCache.set(b.address, await geocodeAddress(b.address));
           } catch {
-            geoCache.set(b.address, null);
+            // Refused or network error: leave it uncached so the next search tries again.
           }
         }
         const p = geoCache.get(b.address);

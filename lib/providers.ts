@@ -19,17 +19,33 @@ export type Place = { name: string; address: string; lat: number; lng: number; s
 
 const stripTags = (s: string) => s.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&");
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Kakao Local API call. Kakao refuses bursts with HTTP 400/429 code -10 "API limit has been exceeded";
+ * those are retried with a growing pause. Returns null for other errors.
+ */
 const kakao = async (path: string, params: Record<string, string | number>) => {
   const qs = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
-  const r = await fetch(`https://dapi.kakao.com${path}?${qs}`, { headers: { Authorization: `KakaoAK ${env("KAKAO_REST_API_KEY")}` } });
-  if (!r.ok) {
-    console.warn(`[kakao] ${path}: HTTP ${r.status} ${(await r.text()).slice(0, 120)}`);
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(`https://dapi.kakao.com${path}?${qs}`, { headers: { Authorization: `KakaoAK ${env("KAKAO_REST_API_KEY")}` } });
+    if (r.ok) return r.json();
+    const text = await r.text();
+    const limited = r.status === 429 || /"code"\s*:\s*-10\b/.test(text);
+    if (limited && attempt < 5) {
+      await sleep(400 * 2 ** attempt + Math.random() * 200);
+      continue;
+    }
+    console.warn(`[kakao] ${path}: HTTP ${r.status} ${text.slice(0, 120)}`);
+    if (limited) throw new Error("Kakao API limit exceeded");
     return null;
   }
-  return r.json();
 };
 
-/** Korean address (e.g. "서울특별시 강남구 역삼동 123") to a point. Kakao Local first, NCP Geocoding if configured. */
+/**
+ * Korean address (e.g. "서울특별시 강남구 역삼동 123") to a point. Kakao Local first, NCP Geocoding if configured.
+ * Returns null when the address is not found; throws when the service refused, so callers don't cache that as "not found".
+ */
 export async function geocodeAddress(address: string): Promise<{ lat: number; lng: number } | null> {
   if (has.kakao()) {
     const j = await kakao("/v2/local/search/address.json", { query: address, size: 1 });
