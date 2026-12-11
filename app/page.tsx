@@ -594,7 +594,18 @@ export default function Page() {
               const pct = (v: number) => ((v - min) / (max - min)) * 100;
               return (
                 <>
-                  <div className="dual">
+                  <div
+                    className="dual"
+                    onPointerDown={(e) => {
+                      // A click on the bar (not on a handle) moves the nearer handle there.
+                      if ((e.target as HTMLElement).tagName === "INPUT") return;
+                      const r = e.currentTarget.getBoundingClientRect();
+                      const raw = min + ((e.clientX - r.left) / r.width) * (max - min);
+                      const v = Math.min(max, Math.max(min, Math.round(raw / step) * step));
+                      if (Math.abs(v - lo) <= Math.abs(v - hi)) setPriceMin(Math.min(v, hi - step) <= min ? null : Math.min(v, hi - step));
+                      else setPriceMax(Math.max(v, lo + step) >= max ? null : Math.max(v, lo + step));
+                    }}
+                  >
                     <div className="track" />
                     <div className="fill" style={{ left: `${pct(lo)}%`, right: `${100 - pct(hi)}%` }} />
                     <input

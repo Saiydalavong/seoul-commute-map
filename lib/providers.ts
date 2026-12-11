@@ -204,7 +204,7 @@ export async function valhallaMatrix(
   await mapLimit(batches, 2, async (keys) => {
     const sources = keys.map((k) => ({ lat: byKey.get(k)!.lat, lon: byKey.get(k)!.lng }));
     const body = { sources, targets: [{ lat: to.lat, lon: to.lng }], costing };
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const r = await fetch(`${VALHALLA()}/sources_to_targets`, { method: "POST", headers: { ...UA, "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(25000) });
         if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 100)}`);
@@ -268,8 +268,12 @@ export function odsayTrip(from: { lat: number; lng: number }, to: { lat: number;
   return tripCache.get(k)!;
 }
 
+let odsayPausedUntil = 0;
+
 async function odsayFetch(from: { lat: number; lng: number }, to: { lat: number; lng: number }): Promise<Trip | null> {
   const url = `https://api.odsay.com/v1/api/searchPubTransPathT?SX=${from.lng}&SY=${from.lat}&EX=${to.lng}&EY=${to.lat}&apiKey=${encodeURIComponent(env("ODSAY_API_KEY"))}`;
+  // ODsay kept refusing a moment ago (usually the day's free calls are used up): don't wait on it again for a while.
+  if (Date.now() < odsayPausedUntil) throw new Error("ODsay: paused after too many requests");
   let j: any = null;
   let err: any = null;
   // ODsay answers 429 "Too Many Requests" to bursts (and when the day's calls are used up): wait and retry, then give
@@ -283,10 +287,11 @@ async function odsayFetch(from: { lat: number; lng: number }, to: { lat: number;
       err = Array.isArray(j.error) ? j.error[0] : j.error;
     }
     if (String(err?.code) !== "429") break;
-    await new Promise((res) => setTimeout(res, 1000 * (attempt + 1)));
+    if (attempt === 0) await new Promise((res) => setTimeout(res, 1000));
   }
   if (String(err?.code) === "429") {
-    console.warn("[odsay] code 429: Too Many Requests (gave up after 3 tries)");
+    odsayPausedUntil = Date.now() + 10 * 60_000;
+    console.warn("[odsay] code 429: Too Many Requests; not calling ODsay for 10 minutes");
     throw new Error("ODsay: too many requests");
   }
   if (err) {
