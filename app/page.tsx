@@ -150,6 +150,35 @@ export default function Page() {
   const map = useRef<any>(null);
   const overlays = useRef<any[]>([]);
   const homeMarkers = useRef<Map<string, any>>(new Map());
+  // Pins that carry a price label, for hiding labels that would overlap (see declutter below).
+  const labelPins = useRef<{ el: HTMLElement; key: string; lat: number; lng: number; w: number; rank: number }[]>([]);
+  const focusKeys = useRef<Set<string>>(new Set());
+  /**
+   * Price labels: when two would overlap on screen, keep the one for the closer commute and show the other as a dot.
+   * The chosen and compared homes always keep their label. Runs whenever the map stops moving.
+   */
+  const declutter = useCallback(() => {
+    const m = map.current;
+    if (!m || !window.kakao) return;
+    const near = m.getLevel() <= 7;
+    const proj = m.getProjection();
+    const placed: [number, number, number, number][] = [];
+    const items = [...labelPins.current].sort(
+      (a, b) => Number(focusKeys.current.has(b.key)) - Number(focusKeys.current.has(a.key)) || a.rank - b.rank,
+    );
+    for (const p of items) {
+      if (!near) {
+        p.el.classList.remove("hide-lab");
+        continue;
+      }
+      const pt = proj.containerPointFromCoords(new window.kakao.maps.LatLng(p.lat, p.lng));
+      const box: [number, number, number, number] = [pt.x - p.w / 2 - 2, pt.y - 11, pt.x + p.w / 2 + 2, pt.y + 11];
+      const hit = !focusKeys.current.has(p.key) && placed.some((q) => box[0] < q[2] && box[2] > q[0] && box[1] < q[3] && box[3] > q[1]);
+      p.el.classList.toggle("hide-lab", hit);
+      if (!hit) placed.push(box);
+    }
+  }, []);
+  const declutterRef = useRef(declutter);
   const workMarker = useRef<any>(null);
 
   const [mapReady, setMapReady] = useState(false);
@@ -228,6 +257,7 @@ export default function Page() {
     // Price labels show when zoomed in (level 7 or closer); further out the pins are dots.
     const zoom = () => mapEl.current?.parentElement?.classList.toggle("near", map.current.getLevel() <= 7);
     maps.event.addListener(map.current, "zoom_changed", zoom);
+    maps.event.addListener(map.current, "idle", () => declutterRef.current());
     zoom();
     // Kakao does not notice when its box changes size (window or panel resize); tell it, or tiles draw in only part of it.
     const ro = new ResizeObserver(() => map.current?.relayout());
@@ -372,6 +402,7 @@ export default function Page() {
     overlays.current.forEach((o) => o.setMap(null));
     overlays.current = [];
     homeMarkers.current.clear();
+    labelPins.current = [];
     if (!result) return;
     for (const h of filtered) {
       const el = document.createElement("div");
@@ -383,6 +414,8 @@ export default function Page() {
       if (label) {
         el.classList.add("lab");
         el.innerHTML = `<span>${escapeHtml(label)}</span>`;
+        // Width of the label: about 6.5 px per character plus padding (no layout read needed).
+        labelPins.current.push({ el, key: h.key, lat: h.lat, lng: h.lng, w: label.length * 6.5 + 14, rank: h.commute[result.mode] ?? 999 });
       }
       el.addEventListener("click", () => pickRef.current(h));
       const m = new maps.CustomOverlay({ position: new maps.LatLng(h.lat, h.lng), content: el, xAnchor: 0, yAnchor: 0, clickable: true });
@@ -390,6 +423,7 @@ export default function Page() {
       homeMarkers.current.set(h.key, m);
       overlays.current.push(m);
     }
+    declutter();
   }, [filtered, deal, mapReady]);
 
   // When a home is chosen (or two are compared), fade the other pins so the chosen ones stand out.
@@ -397,6 +431,7 @@ export default function Page() {
     const box = mapEl.current?.parentElement;
     if (!box) return;
     const focus = new Set([...(selected ? [selected] : []), ...compare]);
+    focusKeys.current = focus;
     box.classList.toggle("focus", focus.size > 0);
     box.querySelectorAll<HTMLElement>(".pin").forEach((el) => {
       const k = el.dataset.key ?? "";
@@ -404,6 +439,7 @@ export default function Page() {
       const ci = compare.indexOf(k);
       el.dataset.cmp = ci >= 0 ? "AB"[ci] : "";
     });
+    declutter();
   }, [selected, compare, filtered, deal, mapReady]);
   // A new search clears the compare list.
   useEffect(() => {

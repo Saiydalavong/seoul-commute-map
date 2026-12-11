@@ -251,3 +251,7 @@ button.irow:hover { background: rgba(0, 0, 0, 0.03); }
 }
 .fpill.main { background: #1d1d1f; color: #fff; }
 .fpill.main:hover { background: #333336; }
+
+/* A price label that would overlap another is shown as a plain dot. */
+.map.near .pin.lab.hide-lab { width: 12px; height: 12px; padding: 0; border-radius: 50%; }
+.map.near .pin.lab.hide-lab span { display: none; }
