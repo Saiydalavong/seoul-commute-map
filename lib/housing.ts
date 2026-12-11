@@ -7,7 +7,7 @@ export const TYPE_LABEL: Record<HousingType, string> = { apartment: "Apartment ì
 
 const API: Record<HousingType, { trade: string; rent: string; nameKeys: string[] }> = {
   apartment: { trade: "RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade", rent: "RTMSDataSvcAptRent/getRTMSDataSvcAptRent", nameKeys: ["aptNm"] },
-  villa: { trade: "RTMSDataSvcRHTrade/getRTMSDataSvcRHTrade", rent: "RTMSDataSvcRHRent/getRTMSDataSvcRHRent", nameKeys: ["mhouseNm"] },
+  villa: { trade: "RTMSDataSvcRHTrade2/getRTMSDataSvcRHTrade2", rent: "RTMSDataSvcRHRent/getRTMSDataSvcRHRent", nameKeys: ["mhouseNm"] },
   officetel: { trade: "RTMSDataSvcOffiTrade/getRTMSDataSvcOffiTrade", rent: "RTMSDataSvcOffiRent/getRTMSDataSvcOffiRent", nameKeys: ["offiNm"] },
 };
 
