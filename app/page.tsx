@@ -255,19 +255,21 @@ export default function Page() {
    * expensive homes don't squeeze the slider; the top end means "and above". Steps: 5,000만 (0.5억), or 5만 a month.
    */
   const priceScale = useMemo(() => {
-    if (!result || deal === "all") return null;
-    const v = result.homes.map((h) => dealPrice(h, deal)).filter((x): x is number => x != null).sort((a, b) => a - b);
-    if (!v.length) return null;
+    if (deal === "all") return null;
     const step = deal === "monthly" ? 5 : 5000;
+    const v = (result?.homes ?? []).map((h) => dealPrice(h, deal)).filter((x): x is number => x != null).sort((a, b) => a - b);
+    // Before a search (or with no prices): a fixed range, 0–30억, or 0–300만 a month.
+    if (!v.length) return { min: 0, max: deal === "monthly" ? 300 : 300000, step };
     const min = Math.floor(v[0] / step) * step;
     const max = Math.max(min + step, Math.ceil(v[Math.floor((v.length - 1) * 0.95)] / step) * step);
     return { min, max, step };
   }, [result, deal]);
+  // A new deal type has different units, so start its range afresh (a new search keeps the range you set).
   useEffect(() => {
     setPriceMin(null);
     setPriceMax(null);
-  }, [result, deal]);
-  const priceText = (v: number) => (deal === "monthly" ? `${Math.round(v).toLocaleString()}만` : won(v));
+  }, [deal]);
+  const priceText = (v: number) => (v === 0 ? "0" : deal === "monthly" ? `${Math.round(v).toLocaleString()}만` : won(v));
 
   // Homes that pass the deal type and price range (no prices with the OpenStreetMap fallback, so no filter there).
   const filtered = useMemo(() => {
@@ -584,13 +586,11 @@ export default function Page() {
           </div>
           {deal === "all" ? (
             <p className="sub">Choose Buy, Jeonse or Monthly to filter by price. These filters apply at once, no new search needed.</p>
-          ) : !priceScale ? (
-            <p className="sub">Find homes first; the price slider uses the prices found.</p>
-          ) : (
+          ) : !priceScale ? null : (
             (() => {
               const { min, max, step } = priceScale;
-              const lo = priceMin ?? min;
-              const hi = priceMax ?? max;
+              const lo = Math.min(Math.max(priceMin ?? min, min), max - step);
+              const hi = Math.max(Math.min(priceMax ?? max, max), lo + step);
               const pct = (v: number) => ((v - min) / (max - min)) * 100;
               return (
                 <>
