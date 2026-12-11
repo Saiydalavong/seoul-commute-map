@@ -109,10 +109,10 @@ const MODE_INFO: Record<Mode, { icon: string; label: string }> = {
   walk: { icon: "🚶", label: "Walk" },
 };
 const MODES = Object.keys(MODE_INFO) as Mode[];
-const TYPE_INFO: Record<HousingType, { label: string; color: string }> = {
-  apartment: { label: "Apartment", color: "var(--apartment)" },
-  villa: { label: "Villa", color: "var(--villa)" },
-  officetel: { label: "Officetel", color: "var(--officetel)" },
+const TYPE_INFO: Record<HousingType, { label: string; color: string; icon: string }> = {
+  apartment: { label: "Apartment", color: "var(--apartment)", icon: "🏢" },
+  villa: { label: "Villa", color: "var(--villa)", icon: "🏘️" },
+  officetel: { label: "Officetel", color: "var(--officetel)", icon: "🏬" },
 };
 const TYPE_HEX: Record<HousingType, string> = { apartment: "#007AFF", villa: "#FF9500", officetel: "#AF52DE" };
 
@@ -526,7 +526,7 @@ export default function Page() {
                 className={`chip-btn ${types.includes(t) ? "on" : ""}`}
                 onClick={() => setTypes((ts) => (ts.includes(t) ? ts.filter((x) => x !== t) : [...ts, t]))}
               >
-                <span style={{ color: TYPE_INFO[t].color }}>●</span> {TYPE_INFO[t].label}
+                <span className="ti">{TYPE_INFO[t].icon}</span> {TYPE_INFO[t].label}
               </button>
             ))}
           </div>

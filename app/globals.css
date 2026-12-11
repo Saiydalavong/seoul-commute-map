@@ -169,3 +169,6 @@ button.irow:hover { background: rgba(0, 0, 0, 0.03); }
 /* Deal-type buttons are chips inside a segmented control: use the segment look. */
 .seg .chip-btn { background: none; border-radius: 8px; padding: 7px 4px; }
 .seg .chip-btn.on { background: #fff; color: var(--ink); }
+
+/* Housing type chips: icon + label */
+.chip-btn .ti { font-size: 15px; margin-right: 2px; }
