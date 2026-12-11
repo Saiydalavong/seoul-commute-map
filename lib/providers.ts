@@ -270,10 +270,25 @@ export function odsayTrip(from: { lat: number; lng: number }, to: { lat: number;
 
 async function odsayFetch(from: { lat: number; lng: number }, to: { lat: number; lng: number }): Promise<Trip | null> {
   const url = `https://api.odsay.com/v1/api/searchPubTransPathT?SX=${from.lng}&SY=${from.lat}&EX=${to.lng}&EY=${to.lat}&apiKey=${encodeURIComponent(env("ODSAY_API_KEY"))}`;
-  const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
-  if (!r.ok) return null;
-  const j = await r.json();
-  const err = Array.isArray(j.error) ? j.error[0] : j.error;
+  let j: any = null;
+  let err: any = null;
+  // ODsay answers 429 "Too Many Requests" to bursts (and when the day's calls are used up): wait and retry, then give
+  // up with an error, so the failure is not cached as "no route".
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    if (r.status === 429) err = { code: 429, message: "Too Many Requests" };
+    else {
+      if (!r.ok) return null;
+      j = await r.json();
+      err = Array.isArray(j.error) ? j.error[0] : j.error;
+    }
+    if (String(err?.code) !== "429") break;
+    await new Promise((res) => setTimeout(res, 1000 * (attempt + 1)));
+  }
+  if (String(err?.code) === "429") {
+    console.warn("[odsay] code 429: Too Many Requests (gave up after 3 tries)");
+    throw new Error("ODsay: too many requests");
+  }
   if (err) {
     // code -98: start and end are within 700 m. Walking is the answer there.
     if (String(err.code) === "-98") return { minutes: Math.ceil(700 / 70), detail: "Walk (under 700 m)", source: "odsay" };
@@ -327,7 +342,7 @@ function odsaySegments(sub: any[], from: { lat: number; lng: number }, to: { lat
 }
 
 export type TransitRay = { bearing: number; samples: { km: number; min: number }[] };
-export type TransitResult = { area: Area; rays: TransitRay[] | null; kmh: number };
+export type TransitResult = { area: Area; rays: TransitRay[] | null; kmh: number; failed?: number };
 
 /**
  * Transit reachable area. Naver has no transit isochrone, so we probe ODsay along 8 directions
@@ -343,7 +358,15 @@ const probeCache = new Map<string, Promise<TransitResult>>();
 export function transitArea(lat: number, lng: number, minutes: number, probe = true): Promise<TransitResult> {
   if (!probe || !has.odsay()) return Promise.resolve(transitCircle(lat, lng, minutes, has.odsay()));
   const k = `${lat.toFixed(3)},${lng.toFixed(3)},${minutes}`;
-  if (!probeCache.has(k)) probeCache.set(k, transitProbe(lat, lng, minutes).catch((e) => (probeCache.delete(k), Promise.reject(e))));
+  if (!probeCache.has(k))
+    probeCache.set(
+      k,
+      transitProbe(lat, lng, minutes).then(
+        // Keep a probe only if every ODsay call worked; otherwise try again on the next search.
+        (r) => (r.failed && probeCache.delete(k), r),
+        (e) => (probeCache.delete(k), Promise.reject(e)),
+      ),
+    );
   return probeCache.get(k)!;
 }
 
@@ -361,22 +384,31 @@ function transitCircle(lat: number, lng: number, minutes: number, odsayAvailable
   return { area: { polygons: [[ring]], method: "estimate", note }, rays: null, kmh };
 }
 
+/** Minutes to reach a stop and wait, used as the transit time at 0 km. */
+const ACCESS_MIN = 5;
+
 async function transitProbe(lat: number, lng: number, minutes: number): Promise<TransitResult> {
   const kmh = 18;
   const bearings = [0, 45, 90, 135, 180, 225, 270, 315];
   const maxKm = Math.min(minutes * 0.42, 28);
   const jobs = bearings.flatMap((b) => [1 / 3, 2 / 3, 1].map((f) => ({ b, km: maxKm * f })));
-  const results = await mapLimit(jobs, 6, async (job) => {
+  // Two at a time: more at once makes ODsay answer 429 Too Many Requests.
+  const results = await mapLimit(jobs, 2, async (job) => {
     const p = destination(lat, lng, job.b, job.km);
     const t = await odsayTrip({ lat, lng }, p).catch(() => null);
     return { ...job, min: t?.minutes ?? null };
   });
   const rays: TransitRay[] = bearings.map((b) => ({
     bearing: b,
-    samples: [{ km: 0, min: 0 }, ...results.filter((r) => r.b === b && r.min !== null).map((r) => ({ km: r.km, min: r.min! }))].sort(
-      (x, y) => x.km - y.km,
-    ),
+    // 0 km is about 5 minutes, not 0: walking to a stop and waiting take time. A direction whose ODsay calls all
+    // failed uses the rough door-to-door speed instead of collapsing to nothing.
+    samples: (() => {
+      const real = results.filter((r) => r.b === b && r.min !== null).map((r) => ({ km: r.km, min: r.min! }));
+      const got = real.length ? real : [1 / 3, 2 / 3, 1].map((f) => ({ km: maxKm * f, min: ACCESS_MIN + ((maxKm * f) / kmh) * 60 }));
+      return [{ km: 0, min: ACCESS_MIN }, ...got].sort((x, y) => x.km - y.km);
+    })(),
   }));
+  const failed = results.filter((r) => r.min === null).length;
   const ring: LngLat[] = rays.map((ray) => {
     let reach = 0;
     const s = ray.samples;
@@ -391,7 +423,10 @@ async function transitProbe(lat: number, lng: number, minutes: number): Promise<
     return [p.lng, p.lat];
   });
   ring.push(ring[0]);
-  return { area: { polygons: [[ring]], method: "odsay-probe", note: "Approximate: built from ODsay trip times in 8 directions." }, rays, kmh };
+  const note = failed
+    ? `Approximate transit area: ${failed} of ${jobs.length} ODsay test trips failed (too many requests or today's limit), so some directions use a rough 18 km/h estimate.`
+    : "Approximate transit area, built from ODsay trip times in 8 directions.";
+  return { area: { polygons: [[ring]], method: "odsay-probe", note }, rays, kmh, failed };
 }
 
 /** Estimated transit minutes from the workplace to a point, from the probe rays (or the rough speed). */

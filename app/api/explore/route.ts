@@ -1,4 +1,4 @@
-import { MODES, bbox, pointInPolygons, type LngLat, type Mode } from "@/lib/geo";
+import { MODES, bbox, distanceKm, pointInPolygons, type LngLat, type Mode } from "@/lib/geo";
 import { has, homesInBox, transitArea, transitEstimate, valhallaIsochrones, valhallaMatrix, type Area } from "@/lib/providers";
 import { HOUSING_TYPES, dealsFor, geocodeBuildings, groupBuildings, recentMonths, type Building, type HousingType } from "@/lib/housing";
 import { nearSeoul, nearestGu, type Gu } from "@/lib/seoul";
@@ -78,9 +78,12 @@ export async function POST(req: Request) {
   // Candidates: inside the transit area, or (road modes) inside the area's box with a ~1 km margin, because the
   // drawn area is smoothed; the network time below decides which of them are really within reach.
   const margin = 0.01;
+  // Transit: every home within the farthest distance transit could cover (the drawn shape is only approximate); each
+  // home's own time estimate below decides. Road modes: the area's box plus a margin; the network time decides.
+  const transitKm = Math.min(minutes * 0.5, 30);
   const candidate = (lng_: number, lat_: number) =>
     mode === "transit"
-      ? pointInPolygons(lng_, lat_, area!.polygons)
+      ? distanceKm(lat, lng, lat_, lng_) <= transitKm
       : lat_ >= bb.s - margin && lat_ <= bb.n + margin && lng_ >= bb.w - margin && lng_ <= bb.e + margin;
   let homes: (Building & { lat: number; lng: number })[] = [];
   let housingSource = "molit";
@@ -126,14 +129,17 @@ export async function POST(req: Request) {
       km[m] = n ? Math.round(n.km * 10) / 10 : null;
       exact[m] = !!n;
     }
-    commute.transit = transitEstimate(work, h, transit);
+    // Transit estimate, but never slower than just walking there (for homes close to work, walking is the answer).
+    const est = transitEstimate(work, h, transit);
+    commute.transit = exact.walk && commute.walk != null ? Math.min(est, commute.walk) : est;
     km.transit = null;
     exact.transit = false;
     return { ...h, commute, km, exact };
   });
-  // Road modes: keep homes whose network time is within the limit (or, without one, that lie inside the drawn area).
-  if (mode !== "transit")
-    list = list.filter((h) => (h.exact[mode] ? h.commute[mode]! <= minutes : pointInPolygons(h.lng, h.lat, area!.polygons)));
+  // Keep homes by their own commute time: network time for road modes (or, without one, inside the drawn area), and
+  // the per-home estimate for transit.
+  if (mode === "transit") list = list.filter((h) => h.commute.transit != null && h.commute.transit <= minutes);
+  else list = list.filter((h) => (h.exact[mode] ? h.commute[mode]! <= minutes : pointInPolygons(h.lng, h.lat, area!.polygons)));
 
   // 5. Summary by housing type.
   const summary = HOUSING_TYPES.map((t) => {
