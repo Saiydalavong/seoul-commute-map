@@ -160,6 +160,19 @@ export default function Page() {
   const [mode, setMode] = useState<Mode>("transit");
   const [minutes, setMinutes] = useState(30);
   const [types, setTypes] = useState<HousingType[]>(["apartment", "villa", "officetel"]);
+  // Types loaded by the last search (the type filter can only show these until the next search).
+  const [searchedTypes, setSearchedTypes] = useState<HousingType[]>([]);
+  // Which filter drop-down on the map bar is open.
+  const [openFilter, setOpenFilter] = useState<"type" | "deal" | "year" | null>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!openFilter) return;
+    const close = (e: PointerEvent) => {
+      if (!barRef.current?.contains(e.target as Node)) setOpenFilter(null);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [openFilter]);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState("");
@@ -206,7 +219,7 @@ export default function Page() {
     if (!mapReady || !mapEl.current || map.current) return;
     const { maps } = window.kakao;
     map.current = new maps.Map(mapEl.current, { center: new maps.LatLng(37.5665, 126.978), level: 8 });
-    map.current.addControl(new maps.ZoomControl(), maps.ControlPosition.LEFT);
+    map.current.addControl(new maps.ZoomControl(), maps.ControlPosition.BOTTOMLEFT);
     // Click the map to set the workplace.
     maps.event.addListener(map.current, "click", (e: any) => {
       const lat = e.latLng.getLat(), lng = e.latLng.getLng();
@@ -248,6 +261,7 @@ export default function Page() {
   async function explore() {
     if (!work) return;
     setLoading(true);
+    setSearchedTypes(types);
     setError("");
     setSelected(null);
     try {
@@ -296,6 +310,7 @@ export default function Page() {
     const hi = priceMax ?? Infinity;
     const yearOn = yearMin != null || yearMax != null;
     return result.homes.filter((h) => {
+      if (!types.includes(h.type)) return false;
       if (yearOn) {
         if (!h.buildYear) return false;
         if (yearMin != null && h.buildYear < yearMin) return false;
@@ -306,7 +321,7 @@ export default function Page() {
       if (deal === "all" || (lo === -Infinity && hi === Infinity)) return true;
       return p! >= lo && p! <= hi;
     });
-  }, [result, deal, priceMin, priceMax, yearMin, yearMax]);
+  }, [result, deal, priceMin, priceMax, yearMin, yearMax, types]);
 
   // Draw the reachable area (and fit the map to it) when a new search comes back.
   const areaLines = useRef<any[]>([]);
@@ -507,6 +522,106 @@ export default function Page() {
   const [shown, setShown] = useState(100);
   useEffect(() => setShown(100), [result, sort, deal, priceMin, priceMax, yearMin, yearMax]);
 
+  // Filters shown in the bar on top of the map. They apply at once to the homes found (no new search needed).
+  const typeCtl = (
+    <>
+          <div className="types">
+            {(Object.keys(TYPE_INFO) as HousingType[]).map((t) => (
+              <button
+                key={t}
+                className={`chip-btn ${types.includes(t) ? "on" : ""}`}
+                onClick={() => setTypes((ts) => (ts.includes(t) ? ts.filter((x) => x !== t) : [...ts, t]))}
+              >
+                <span className="ti">{TYPE_INFO[t].icon}</span> {TYPE_INFO[t].label}
+              </button>
+            ))}
+          </div>
+      {result && types.some((t) => !searchedTypes.includes(t)) && <p className="sub">Press Find Homes to load the newly added types.</p>}
+    </>
+  );
+  const dealCtl = (
+    <>
+          <div className="seg">
+            {(Object.keys(DEAL_INFO) as Deal[]).map((d) => (
+              <button
+                key={d}
+                className={`chip-btn ${deal === d ? "on" : ""}`}
+                onClick={() => setDeal(d)}
+              >
+                {DEAL_INFO[d].label}
+              </button>
+            ))}
+          </div>
+          {deal === "all" ? (
+            <p className="sub">Choose Buy, Jeonse or Monthly to filter by price. These filters apply at once, no new search needed.</p>
+          ) : !priceScale ? null : (
+            <DualSlider
+              min={priceScale.min}
+              max={priceScale.max}
+              step={priceScale.step}
+              lo={priceMin}
+              hi={priceMax}
+              setLo={setPriceMin}
+              setHi={setPriceMax}
+              name="price"
+              text={(lo, hi, open) => `${priceText(lo)} – ${priceText(hi)}${open ? "+" : ""}`}
+              note={deal === "monthly" ? "rent per month" : DEAL_INFO[deal].label.split(" ")[0] + " price"}
+            />
+          )}
+    </>
+  );
+  const yearCtl = (
+    <>
+          <DualSlider
+            min={YEAR_MIN}
+            max={THIS_YEAR}
+            step={1}
+            lo={yearMin}
+            hi={yearMax}
+            setLo={setYearMin}
+            setHi={setYearMax}
+            name="built year"
+            text={(lo, hi) => (yearMin == null && yearMax == null ? "Any year" : `${yearMin == null ? `${lo} or older` : lo} – ${hi}`)}
+            note={(lo, hi) => yearMin == null && yearMax == null ? "drag to filter" : `${THIS_YEAR - hi}–${THIS_YEAR - lo}${yearMin == null ? "+" : ""} years old`}
+          />
+    </>
+  );
+  const priceSet = deal !== "all" && (priceMin != null || priceMax != null);
+  const yearSet = yearMin != null || yearMax != null;
+  const typeSet = types.length < 3;
+  const pills = [
+    {
+      k: "type" as const,
+      set: typeSet,
+      label: typeSet && types.length ? types.map((t) => `${TYPE_INFO[t].icon} ${TYPE_INFO[t].label}`).join(", ") : "🏠 All types",
+      title: "Housing type",
+      ctl: typeCtl,
+    },
+    {
+      k: "deal" as const,
+      set: deal !== "all",
+      label:
+        deal === "all"
+          ? "💰 Deal & price"
+          : `💰 ${DEAL_INFO[deal].label.split(" ")[0]}${priceSet && priceScale ? ` · ${priceText(priceMin ?? priceScale.min)} – ${priceText(priceMax ?? priceScale.max)}${priceMax == null ? "+" : ""}` : ""}`,
+      title: "Deal type and price",
+      ctl: dealCtl,
+    },
+    {
+      k: "year" as const,
+      set: yearSet,
+      label: yearSet ? `🏗️ ${yearMin ?? `≤${YEAR_MIN}`} – ${yearMax ?? THIS_YEAR}` : "🏗️ Built year",
+      title: "Built year",
+      ctl: yearCtl,
+    },
+  ];
+  const resetFilters = () => {
+    setTypes(["apartment", "villa", "officetel"]);
+    setDeal("all");
+    setYearMin(null);
+    setYearMax(null);
+  };
+
   return (
     <div className="app">
       <aside className="side">
@@ -557,68 +672,6 @@ export default function Page() {
             <input type="range" min={5} max={60} step={5} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} />
             <b>{minutes} min</b>
           </div>
-        </div>
-
-        <div className="group">
-          <label className="lbl">Housing type</label>
-          <div className="types">
-            {(Object.keys(TYPE_INFO) as HousingType[]).map((t) => (
-              <button
-                key={t}
-                className={`chip-btn ${types.includes(t) ? "on" : ""}`}
-                onClick={() => setTypes((ts) => (ts.includes(t) ? ts.filter((x) => x !== t) : [...ts, t]))}
-              >
-                <span className="ti">{TYPE_INFO[t].icon}</span> {TYPE_INFO[t].label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="group">
-          <label className="lbl">Deal type and price</label>
-          <div className="seg">
-            {(Object.keys(DEAL_INFO) as Deal[]).map((d) => (
-              <button
-                key={d}
-                className={`chip-btn ${deal === d ? "on" : ""}`}
-                onClick={() => setDeal(d)}
-              >
-                {DEAL_INFO[d].label}
-              </button>
-            ))}
-          </div>
-          {deal === "all" ? (
-            <p className="sub">Choose Buy, Jeonse or Monthly to filter by price. These filters apply at once, no new search needed.</p>
-          ) : !priceScale ? null : (
-            <DualSlider
-              min={priceScale.min}
-              max={priceScale.max}
-              step={priceScale.step}
-              lo={priceMin}
-              hi={priceMax}
-              setLo={setPriceMin}
-              setHi={setPriceMax}
-              name="price"
-              text={(lo, hi, open) => `${priceText(lo)} – ${priceText(hi)}${open ? "+" : ""}`}
-              note={deal === "monthly" ? "rent per month" : DEAL_INFO[deal].label.split(" ")[0] + " price"}
-            />
-          )}
-        </div>
-
-        <div className="group">
-          <label className="lbl">Built year</label>
-          <DualSlider
-            min={YEAR_MIN}
-            max={THIS_YEAR}
-            step={1}
-            lo={yearMin}
-            hi={yearMax}
-            setLo={setYearMin}
-            setHi={setYearMax}
-            name="built year"
-            text={(lo, hi) => (yearMin == null && yearMax == null ? "Any year" : `${yearMin == null ? `${lo} or older` : lo} – ${hi}`)}
-            note={(lo, hi) => yearMin == null && yearMax == null ? "drag to filter" : `${THIS_YEAR - hi}–${THIS_YEAR - lo}${yearMin == null ? "+" : ""} years old`}
-          />
         </div>
 
         <button className="go" disabled={!work || loading || !types.length} onClick={explore}>
@@ -727,8 +780,27 @@ export default function Page() {
           </>
         )}
       </aside>
-      <main className="map">
+      <main className={`map ${selHome || showCompare ? "with-sheet" : ""}`}>
         <div ref={mapEl} />
+        <div className="filterbar" ref={barRef}>
+          {pills.map((p) => (
+            <div key={p.k} className="fwrap">
+              <button className={`fpill ${p.set ? "set" : ""} ${openFilter === p.k ? "open" : ""}`} onClick={() => setOpenFilter(openFilter === p.k ? null : p.k)}>
+                {p.label} <span className="chev">▾</span>
+              </button>
+              {openFilter === p.k && (
+                <div className="fpop">
+                  <label className="lbl">{p.title}</label>
+                  {p.ctl}
+                </div>
+              )}
+            </div>
+          ))}
+          {(typeSet || deal !== "all" || yearSet) && (
+            <button className="fpill reset" onClick={resetFilters}>Reset</button>
+          )}
+          {result && <span className="fcount">{filtered.length} of {result.homes.length} homes</span>}
+        </div>
         {mapError && <div className="nomap">{mapError}</div>}
         {showCompare && cmpHomes.length === 2 && result ? (
           <CompareSheet a={cmpHomes[0]} b={cmpHomes[1]} result={result} work={work} trips={trips} onClose={() => setShowCompare(false)} onPick={(h) => (setShowCompare(false), pick(h))} />
