@@ -170,6 +170,9 @@ export default function Page() {
   // Price range in 만원; null = no limit on that side (slider at its end).
   const [priceMin, setPriceMin] = useState<number | null>(null);
   const [priceMax, setPriceMax] = useState<number | null>(null);
+  // Built-year range; null = no limit on that side.
+  const [yearMin, setYearMin] = useState<number | null>(null);
+  const [yearMax, setYearMax] = useState<number | null>(null);
   const [routeMode, setRouteMode] = useState<Mode>("transit");
   const [routes, setRoutes] = useState<Record<string, Trip | "loading">>({});
   const routeLines = useRef<any[]>([]);
@@ -288,13 +291,19 @@ export default function Page() {
     if (result.housingSource !== "molit") return result.homes;
     const lo = priceMin ?? -Infinity;
     const hi = priceMax ?? Infinity;
+    const yearOn = yearMin != null || yearMax != null;
     return result.homes.filter((h) => {
+      if (yearOn) {
+        if (!h.buildYear) return false;
+        if (yearMin != null && h.buildYear < yearMin) return false;
+        if (yearMax != null && h.buildYear > yearMax) return false;
+      }
       const p = dealPrice(h, deal);
       if (deal !== "all" && p == null) return false;
       if (deal === "all" || (lo === -Infinity && hi === Infinity)) return true;
       return p! >= lo && p! <= hi;
     });
-  }, [result, deal, priceMin, priceMax]);
+  }, [result, deal, priceMin, priceMax, yearMin, yearMax]);
 
   // Draw the reachable area (and fit the map to it) when a new search comes back.
   const areaLines = useRef<any[]>([]);
@@ -471,7 +480,7 @@ export default function Page() {
   }, [result, filtered, deal, sort]);
 
   const [shown, setShown] = useState(100);
-  useEffect(() => setShown(100), [result, sort, deal, priceMin, priceMax]);
+  useEffect(() => setShown(100), [result, sort, deal, priceMin, priceMax, yearMin, yearMax]);
 
   return (
     <div className="app">
@@ -556,63 +565,35 @@ export default function Page() {
           {deal === "all" ? (
             <p className="sub">Choose Buy, Jeonse or Monthly to filter by price. These filters apply at once, no new search needed.</p>
           ) : !priceScale ? null : (
-            (() => {
-              const { min, max, step } = priceScale;
-              const lo = Math.min(Math.max(priceMin ?? min, min), max - step);
-              const hi = Math.max(Math.min(priceMax ?? max, max), lo + step);
-              const pct = (v: number) => ((v - min) / (max - min)) * 100;
-              return (
-                <>
-                  <div
-                    className="dual"
-                    onPointerDown={(e) => {
-                      // A click on the bar (not on a handle) moves the nearer handle there.
-                      if ((e.target as HTMLElement).tagName === "INPUT") return;
-                      const r = e.currentTarget.getBoundingClientRect();
-                      const raw = min + ((e.clientX - r.left) / r.width) * (max - min);
-                      const v = Math.min(max, Math.max(min, Math.round(raw / step) * step));
-                      if (Math.abs(v - lo) <= Math.abs(v - hi)) setPriceMin(Math.min(v, hi - step) <= min ? null : Math.min(v, hi - step));
-                      else setPriceMax(Math.max(v, lo + step) >= max ? null : Math.max(v, lo + step));
-                    }}
-                  >
-                    <div className="track" />
-                    <div className="fill" style={{ left: `${pct(lo)}%`, right: `${100 - pct(hi)}%` }} />
-                    <input
-                      type="range"
-                      aria-label="Lowest price"
-                      min={min}
-                      max={max}
-                      step={step}
-                      value={lo}
-                      onChange={(e) => {
-                        const v = Math.min(Number(e.target.value), hi - step);
-                        setPriceMin(v <= min ? null : v);
-                      }}
-                    />
-                    <input
-                      type="range"
-                      aria-label="Highest price"
-                      min={min}
-                      max={max}
-                      step={step}
-                      value={hi}
-                      onChange={(e) => {
-                        const v = Math.max(Number(e.target.value), lo + step);
-                        setPriceMax(v >= max ? null : v);
-                      }}
-                    />
-                  </div>
-                  <div className="row price">
-                    <b>
-                      {priceText(lo)} – {priceText(hi)}
-                      {priceMax == null ? "+" : ""}
-                    </b>
-                    <span>{deal === "monthly" ? "rent per month" : DEAL_INFO[deal].label.split(" ")[0] + " price"}</span>
-                  </div>
-                </>
-              );
-            })()
+            <DualSlider
+              min={priceScale.min}
+              max={priceScale.max}
+              step={priceScale.step}
+              lo={priceMin}
+              hi={priceMax}
+              setLo={setPriceMin}
+              setHi={setPriceMax}
+              name="price"
+              text={(lo, hi, open) => `${priceText(lo)} – ${priceText(hi)}${open ? "+" : ""}`}
+              note={deal === "monthly" ? "rent per month" : DEAL_INFO[deal].label.split(" ")[0] + " price"}
+            />
           )}
+        </div>
+
+        <div className="group">
+          <label className="lbl">Built year</label>
+          <DualSlider
+            min={YEAR_MIN}
+            max={THIS_YEAR}
+            step={1}
+            lo={yearMin}
+            hi={yearMax}
+            setLo={setYearMin}
+            setHi={setYearMax}
+            name="built year"
+            text={(lo, hi) => (yearMin == null && yearMax == null ? "Any year" : `${yearMin == null ? `${lo} or older` : lo} – ${hi}`)}
+            note={(lo, hi) => yearMin == null && yearMax == null ? "drag to filter" : `${THIS_YEAR - hi}–${THIS_YEAR - lo}${yearMin == null ? "+" : ""} years old`}
+          />
         </div>
 
         <button className="go" disabled={!work || loading || !types.length} onClick={explore}>
@@ -728,6 +709,55 @@ export default function Page() {
 
       </main>
     </div>
+  );
+}
+
+const THIS_YEAR = new Date().getFullYear();
+const YEAR_MIN = 1980; // the left end means "this year or older"
+
+/** Two-handle range slider. lo / hi are null when a handle sits at its end (no limit on that side). */
+function DualSlider(p: {
+  min: number;
+  max: number;
+  step: number;
+  lo: number | null;
+  hi: number | null;
+  setLo: (v: number | null) => void;
+  setHi: (v: number | null) => void;
+  name: string;
+  text: (lo: number, hi: number, openTop: boolean) => string;
+  note: string | ((lo: number, hi: number) => string);
+}) {
+  const { min, max, step } = p;
+  const lo = Math.min(Math.max(p.lo ?? min, min), max - step);
+  const hi = Math.max(Math.min(p.hi ?? max, max), lo + step);
+  const pct = (v: number) => ((v - min) / (max - min)) * 100;
+  const setLo = (v: number) => p.setLo(v <= min ? null : v);
+  const setHi = (v: number) => p.setHi(v >= max ? null : v);
+  return (
+    <>
+      <div
+        className="dual"
+        onPointerDown={(e) => {
+          // A click on the bar (not on a handle) moves the nearer handle there.
+          if ((e.target as HTMLElement).tagName === "INPUT") return;
+          const r = e.currentTarget.getBoundingClientRect();
+          const raw = min + ((e.clientX - r.left) / r.width) * (max - min);
+          const v = Math.min(max, Math.max(min, Math.round(raw / step) * step));
+          if (Math.abs(v - lo) <= Math.abs(v - hi)) setLo(Math.min(v, hi - step));
+          else setHi(Math.max(v, lo + step));
+        }}
+      >
+        <div className="track" />
+        <div className="fill" style={{ left: `${pct(lo)}%`, right: `${100 - pct(hi)}%` }} />
+        <input type="range" aria-label={`Lowest ${p.name}`} min={min} max={max} step={step} value={lo} onChange={(e) => setLo(Math.min(Number(e.target.value), hi - step))} />
+        <input type="range" aria-label={`Highest ${p.name}`} min={min} max={max} step={step} value={hi} onChange={(e) => setHi(Math.max(Number(e.target.value), lo + step))} />
+      </div>
+      <div className="row price">
+        <b>{p.text(lo, hi, p.hi == null)}</b>
+        <span>{typeof p.note === "function" ? p.note(lo, hi) : p.note}</span>
+      </div>
+    </>
   );
 }
 
