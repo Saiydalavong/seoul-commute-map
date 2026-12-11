@@ -14,13 +14,23 @@ const square = (km: number) => {
 const calls: Record<string, number> = {};
 const xml = (items: string[]) => `<response><body><items>${items.map((i) => `<item>${i}</item>`).join("")}</items><totalCount>${items.length}</totalCount></body></response>`;
 
-globalThis.fetch = (async (input: any) => {
+globalThis.fetch = (async (input: any, init?: any) => {
   const url = String(input);
   const host = new URL(url).host;
   calls[host] = (calls[host] ?? 0) + 1;
   if (url.includes("/isochrone")) {
     const body = JSON.parse(decodeURIComponent(url.split("json=")[1]));
     return Response.json({ features: body.contours.map((c: any) => ({ properties: { contour: c.time }, geometry: { type: "Polygon", coordinates: square(c.time / 4) } })) });
+  }
+  if (url.includes("/sources_to_targets")) {
+    // Network time: straight-line distance at 30 km/h (car), 25 (motorcycle), 4.5 (walk).
+    const b = JSON.parse(init.body);
+    const kmh = b.costing === "auto" ? 30 : b.costing === "motorcycle" ? 25 : 4.5;
+    const t = b.targets[0];
+    return Response.json({ sources_to_targets: b.sources.map((p: any) => {
+      const km = Math.hypot(p.lat - t.lat, (p.lon - t.lon) * 0.79) * 111;
+      return [{ time: (km / kmh) * 3600, distance: km }];
+    }) });
   }
   if (url.includes("/route")) return Response.json({ trip: { summary: { time: 900, length: 5.2 } } });
   if (host === "api.odsay.com") {
@@ -67,6 +77,9 @@ const villa = j.homes.find((h: any) => h.name === "해피빌");
 assert.equal(villa.type, "villa");
 assert.equal(villa.monthly.medianRent, 70);
 for (const m of ["car", "motorcycle", "walk", "transit"]) assert.ok(rae.commute[m] !== undefined, `commute for ${m}`);
+for (const m of ["car", "motorcycle", "walk"]) assert.equal(rae.exact[m], true, `network time for ${m}`);
+assert.equal(rae.exact.transit, false);
+assert.ok(rae.km.car > 1 && rae.km.car < 2, "network distance for car");
 assert.ok(rae.commute.transit > 0);
 assert.equal(j.summary.find((s: any) => s.type === "apartment").buildings, 1);
 console.log("explore ok:", { districts: j.districts.length, homes: j.homes.length, commute: rae.commute, notes: j.notes, calls });
@@ -88,6 +101,11 @@ console.log("search ok:", sr.places.map((p: any) => `${p.name} (${p.source})`));
 const before = calls["api.odsay.com"];
 const car: any = await (await POST(new Request("http://x/api/explore", { method: "POST", body: JSON.stringify({ ...W, mode: "car", minutes: 30 }) }))).json();
 assert.ok(car.homes.length > 0, "car search finds homes");
+assert.ok(car.homes.every((h: any) => h.exact.car && h.commute.car <= 30), "car search keeps homes within 30 network minutes");
+const walk: any = await (await POST(new Request("http://x/api/explore", { method: "POST", body: JSON.stringify({ ...W, mode: "walk", minutes: 15 }) }))).json();
+assert.ok(walk.homes.every((h: any) => h.commute.walk <= 15), "walk search filters by network time");
+const onlyTransit: any = await (await GET(new Request(`http://x/api/commute?home=${rae.lat},${rae.lng}&work=${W.lat},${W.lng}&modes=transit`))).json();
+assert.deepEqual(Object.keys(onlyTransit.trips), ["transit"], "commute route can fetch transit only");
 await POST(new Request("http://x/api/explore", { method: "POST", body: JSON.stringify({ ...W, mode: "transit", minutes: 30 }) }));
 assert.equal(calls["api.odsay.com"], before, "no new ODsay calls for a car search or a repeated transit search");
 console.log("odsay quota ok:", { odsayCalls: calls["api.odsay.com"] });

@@ -27,8 +27,25 @@ type Home = {
   lat: number;
   lng: number;
   commute: Record<Mode, number | null>;
+  /** Road-network distance (km) for car / motorbike / walk. */
+  km?: Record<Mode, number | null>;
+  /** True where `commute` is this home's own network time; false = band or estimate. */
+  exact?: Record<Mode, boolean>;
 };
 type Trip = { minutes: number; km?: number; detail?: string; source: string } | null;
+type Trips = Partial<Record<Mode, Trip>>;
+
+/** Best time we have for one home and mode: a fetched trip, the home's network time, or the band / estimate. */
+function modeTime(h: Home, m: Mode, tr: Trips | "loading" | undefined, bands: number[] | undefined) {
+  const t = tr && tr !== "loading" ? tr[m] : undefined;
+  // ODsay answers "walk" for trips under 700 m; the home's network walk time is the better number there.
+  if (m === "transit" && t?.detail?.startsWith("Walk (under") && h.exact?.walk && h.commute.walk != null)
+    return { text: `${h.commute.walk} min`, km: h.km?.walk ?? undefined, detail: "Walk (under 700 m)", how: "road network (walk)" };
+  if (t) return { text: `${t.minutes} min`, km: t.km, detail: t.detail, how: t.source === "odsay" ? "ODsay route" : "road network" };
+  if (h.exact?.[m] && h.commute[m] != null) return { text: `${h.commute[m]} min`, km: h.km?.[m] ?? undefined, how: "road network" };
+  if (m === "transit" && tr === "loading") return { text: "…", how: "getting the ODsay route" };
+  return { text: bandText(h.commute[m], bands, m), how: m === "transit" ? "estimate" : "time band" };
+}
 type Result = {
   mode: Mode;
   minutes: number;
@@ -65,6 +82,12 @@ function won(manwon?: number | null): string {
   return rest ? `${eok}억 ${rest.toLocaleString()}만` : `${eok}억`;
 }
 
+/** List chip: exact network minutes, "~" for the transit estimate, "≤" for a time band. */
+function chipText(h: Home, m: Mode, bands: number[] | undefined): string {
+  if (h.exact?.[m] && h.commute[m] != null) return `${h.commute[m]}′`;
+  return bandText(h.commute[m], bands, m);
+}
+
 function bandText(min: number | null, bands: number[] | undefined, mode: Mode): string {
   if (mode === "transit") return min == null ? "–" : `~${min}′`;
   if (min == null) return bands?.length ? `>${bands[bands.length - 1]}′` : "–";
@@ -91,7 +114,9 @@ export default function Page() {
   const [error, setError] = useState("");
   const [sort, setSort] = useState<"commute" | "priceLow" | "priceHigh" | "deals">("commute");
   const [selected, setSelected] = useState<string | null>(null);
-  const [trips, setTrips] = useState<Record<string, Record<Mode, Trip> | "loading">>({});
+  const [trips, setTrips] = useState<Record<string, Trips | "loading">>({});
+  const popup = useRef<any>(null);
+  const pickRef = useRef<(h: Home) => void>(() => {});
 
   // Load the Kakao Maps JavaScript SDK.
   useEffect(() => {
@@ -194,7 +219,7 @@ export default function Page() {
       el.className = "pin";
       el.style.background = TYPE_HEX[h.type];
       el.title = h.name;
-      el.addEventListener("click", () => pick(h));
+      el.addEventListener("click", () => pickRef.current(h));
       const m = new maps.CustomOverlay({ position: new maps.LatLng(h.lat, h.lng), content: el, xAnchor: 0, yAnchor: 0, clickable: true });
       m.setMap(map.current);
       homeMarkers.current.set(h.key, m);
@@ -210,13 +235,58 @@ export default function Page() {
       document.getElementById(`home-${cssId(h.key)}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       if (map.current) map.current.panTo(new window.kakao.maps.LatLng(h.lat, h.lng));
       if (!work || trips[h.key]) return;
+      // Road-network times are already known for each home; fetch the ODsay transit route (and any mode that is
+      // still only a band).
+      const need = MODES.filter((m) => m === "transit" || !h.exact?.[m]);
       setTrips((t) => ({ ...t, [h.key]: "loading" }));
-      const r = await fetch(`/api/commute?home=${h.lat},${h.lng}&work=${work.lat},${work.lng}`);
-      const j = await r.json();
-      setTrips((t) => ({ ...t, [h.key]: j.trips }));
+      try {
+        const r = await fetch(`/api/commute?home=${h.lat},${h.lng}&work=${work.lat},${work.lng}&modes=${need.join(",")}`);
+        const j = await r.json();
+        setTrips((t) => ({ ...t, [h.key]: j.trips ?? {} }));
+      } catch {
+        setTrips((t) => ({ ...t, [h.key]: {} }));
+      }
     },
     [work, trips],
   );
+  pickRef.current = pick;
+
+  // Pop-up on the map for the selected home.
+  useEffect(() => {
+    popup.current?.setMap(null);
+    popup.current = null;
+    if (!map.current || !result || !selected) return;
+    const h = result.homes.find((x) => x.key === selected);
+    if (!h) return;
+    const { maps } = window.kakao;
+    const tr = trips[h.key];
+    const el = document.createElement("div");
+    el.className = "popup";
+    const priceRows = [
+      h.sale && `<tr><td>💰 Sale</td><td><b>${won(h.sale.median)}</b></td><td>${won(h.sale.min)}–${won(h.sale.max)} · ${h.sale.count} deals</td></tr>`,
+      h.jeonse && `<tr><td>🔑 Jeonse</td><td><b>${won(h.jeonse.median)}</b></td><td>${h.jeonse.count} deals</td></tr>`,
+      h.monthly && `<tr><td>📅 Monthly</td><td><b>${won(h.monthly.medianDeposit)} / ${won(h.monthly.medianRent)}</b></td><td>deposit / rent · ${h.monthly.count} deals</td></tr>`,
+    ].filter(Boolean);
+    const timeRows = MODES.map((m) => {
+      const t = modeTime(h, m, tr, result.bands[m]);
+      const extra = [t.km != null ? `${t.km.toFixed(1)} km` : "", t.detail ?? ""].filter(Boolean).join(" · ");
+      return `<tr class="${m === result.mode ? "main" : ""}"><td>${MODE_INFO[m].icon} ${MODE_INFO[m].label}</td><td><b>${escapeHtml(t.text)}</b></td><td>${escapeHtml(extra)}<small>${escapeHtml(t.how)}</small></td></tr>`;
+    });
+    el.innerHTML = `
+      <button class="x" title="Close">×</button>
+      <div class="pt"><span class="badge" style="background:${TYPE_HEX[h.type]}">${TYPE_INFO[h.type].label}</span>${escapeHtml(h.name)}</div>
+      <div class="pm">${escapeHtml([`${h.gu} ${h.dong}`.trim(), h.medianAreaM2 ? `${h.medianAreaM2} m² (${(h.medianAreaM2 / 3.3058).toFixed(0)}평)` : "", h.buildYear ? `built ${h.buildYear}` : ""].filter(Boolean).join(" · "))}</div>
+      ${priceRows.length ? `<table>${priceRows.join("")}</table>` : ""}
+      <div class="ph">Commute to ${escapeHtml(work?.name ?? "workplace")}</div>
+      <table>${timeRows.join("")}</table>
+      <div class="pf">Car, motorbike and walk: road network, free-flow (no live traffic).</div>`;
+    el.querySelector(".x")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setSelected(null);
+    });
+    popup.current = new maps.CustomOverlay({ position: new maps.LatLng(h.lat, h.lng), content: el, xAnchor: 0.5, yAnchor: 1, zIndex: 2000, clickable: true });
+    popup.current.setMap(map.current);
+  }, [selected, trips, result, work, mapReady]);
 
   const homes = useMemo(() => {
     if (!result) return [];
@@ -337,7 +407,7 @@ export default function Page() {
               {result.notes.map((n, i) => (
                 <p key={i}>{n}</p>
               ))}
-              <p>Commute chips are estimates; click a home for exact times.</p>
+              <p>🚗 🛵 🚶 times are each home's road-network time (free-flow). 🚇 "~" is an estimate; click a home for its ODsay route.</p>
             </div>
             <div className="toolbar">
               <span>{homes.length.toLocaleString()} homes</span>
@@ -372,21 +442,23 @@ export default function Page() {
                     <div className="commute">
                       {MODES.map((m) => (
                         <span key={m} className={m === result.mode ? "main" : ""} title={MODE_INFO[m].label}>
-                          {MODE_INFO[m].icon} {bandText(h.commute[m], result.bands[m], m)}
+                          {MODE_INFO[m].icon} {chipText(h, m, result.bands[m])}
                         </span>
                       ))}
                     </div>
-                    {tr === "loading" && <div className="exact">Getting exact times…</div>}
-                    {tr && tr !== "loading" && (
+                    {selected === h.key && tr && (
                       <div className="exact">
-                        {MODES.map((m) => (
-                          <div key={m}>
-                            {MODE_INFO[m].icon} <b>{tr[m] ? `${tr[m]!.minutes} min` : "n/a"}</b>
-                            {tr[m]?.km ? ` · ${tr[m]!.km!.toFixed(1)} km` : ""}
-                            {tr[m]?.detail ? ` · ${tr[m]!.detail}` : ""}
-                            {tr[m] ? <small style={{ color: "var(--muted)" }}> ({tr[m]!.source})</small> : ""}
-                          </div>
-                        ))}
+                        {MODES.map((m) => {
+                          const t = modeTime(h, m, tr, result.bands[m]);
+                          return (
+                            <div key={m}>
+                              {MODE_INFO[m].icon} <b>{t.text}</b>
+                              {t.km != null ? ` · ${t.km.toFixed(1)} km` : ""}
+                              {t.detail ? ` · ${t.detail}` : ""}
+                              <small style={{ color: "var(--muted)" }}> ({t.how})</small>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>

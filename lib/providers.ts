@@ -153,6 +153,46 @@ export async function valhallaIsochrones(lat: number, lng: number, mode: Mode, t
 
 export type Trip = { minutes: number; km?: number; detail?: string; source: string };
 
+const matrixCache = new Map<string, { minutes: number; km: number } | null>();
+
+/**
+ * Road-network travel time from each point to one destination (Valhalla sources_to_targets), for car, motorcycle or walk.
+ * The public server allows 100 locations per request, so points go in batches of 99 plus the destination.
+ * Results are cached per ~10 m home, ~10 m destination and mode. Null where no route was found or the request failed.
+ */
+export async function valhallaMatrix(
+  points: { lat: number; lng: number }[],
+  to: { lat: number; lng: number },
+  mode: Exclude<Mode, "transit">,
+): Promise<({ minutes: number; km: number } | null)[]> {
+  const costing = mode === "car" ? "auto" : mode === "motorcycle" ? "motorcycle" : "pedestrian";
+  const key = (p: { lat: number; lng: number }) => `${mode}|${p.lat.toFixed(4)},${p.lng.toFixed(4)}|${to.lat.toFixed(4)},${to.lng.toFixed(4)}`;
+  const todo = [...new Set(points.map(key))].filter((k) => !matrixCache.has(k));
+  const byKey = new Map(points.map((p) => [key(p), p]));
+  const batches: string[][] = [];
+  for (let i = 0; i < todo.length; i += 99) batches.push(todo.slice(i, i + 99));
+  await mapLimit(batches, 2, async (keys) => {
+    const sources = keys.map((k) => ({ lat: byKey.get(k)!.lat, lon: byKey.get(k)!.lng }));
+    const body = { sources, targets: [{ lat: to.lat, lon: to.lng }], costing };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const r = await fetch(`${VALHALLA()}/sources_to_targets`, { method: "POST", headers: { ...UA, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 100)}`);
+        const rows: { time: number | null; distance: number | null }[][] = (await r.json()).sources_to_targets ?? [];
+        keys.forEach((k, i) => {
+          const c = rows[i]?.[0];
+          matrixCache.set(k, c?.time != null ? { minutes: Math.max(1, Math.round(c.time / 60)), km: c.distance ?? 0 } : null);
+        });
+        return;
+      } catch (e) {
+        if (attempt === 2) console.warn(`[valhalla] matrix ${mode}: ${String(e)}`);
+        else await sleep(1000 * (attempt + 1));
+      }
+    }
+  });
+  return points.map((p) => matrixCache.get(key(p)) ?? null);
+}
+
 /** One trip time. Transit uses ODsay; car uses NCP Directions 5 (with traffic) if configured; otherwise Valhalla. */
 export async function tripTime(from: { lat: number; lng: number }, to: { lat: number; lng: number }, mode: Mode): Promise<Trip | null> {
   if (mode === "car" && has.ncp()) {
@@ -286,7 +326,7 @@ async function transitProbe(lat: number, lng: number, minutes: number): Promise<
 /** Estimated transit minutes from the workplace to a point, from the probe rays (or the rough speed). */
 export function transitEstimate(origin: { lat: number; lng: number }, p: { lat: number; lng: number }, t: TransitResult): number {
   const d = distanceKm(origin.lat, origin.lng, p.lat, p.lng);
-  if (!t.rays) return Math.round((d / t.kmh) * 60);
+  if (!t.rays) return Math.max(1, Math.round((d / t.kmh) * 60));
   const brg = bearingDeg(origin.lat, origin.lng, p.lat, p.lng);
   const minsOn = (ray: TransitRay) => {
     const s = ray.samples;
@@ -298,7 +338,7 @@ export function transitEstimate(origin: { lat: number; lng: number }, p: { lat: 
   const i = Math.floor(brg / 45) % 8;
   const j = (i + 1) % 8;
   const w = (brg - i * 45) / 45;
-  return Math.round(minsOn(t.rays[i]) * (1 - w) + minsOn(t.rays[j]) * w);
+  return Math.max(1, Math.round(minsOn(t.rays[i]) * (1 - w) + minsOn(t.rays[j]) * w));
 }
 
 function bearingDeg(lat1: number, lng1: number, lat2: number, lng2: number): number {

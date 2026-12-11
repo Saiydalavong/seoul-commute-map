@@ -56,3 +56,16 @@ select { padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); }
 .pin { transform: translate(-50%, -50%); width: 12px; height: 12px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 2px #0006; cursor: pointer; }
 .work-pin { transform: translate(-50%, -100%); background: #111; color: #fff; font-size: 12px; font-weight: 600; padding: 4px 8px; border-radius: 6px; white-space: nowrap; }
 @media (max-width: 800px) { .app { grid-template-columns: 1fr; grid-template-rows: 55vh auto; } .side { order: 2; border-right: 0; } .map { order: 1; } }
+.popup { position: relative; transform: translateY(-14px); background: #fff; border-radius: 10px; box-shadow: 0 4px 18px #0003; padding: 12px 14px; width: 340px; font-size: 12px; line-height: 1.45; color: #1d232b; }
+.popup::after { content: ""; position: absolute; left: 50%; bottom: -7px; margin-left: -7px; border: 7px solid transparent; border-bottom: 0; border-top-color: #fff; }
+.popup .x { position: absolute; top: 6px; right: 8px; border: 0; background: none; font-size: 18px; line-height: 1; cursor: pointer; color: var(--muted); }
+.popup .pt { font-size: 14px; font-weight: 700; padding-right: 18px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.popup .pt .badge { color: #fff; font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 4px; }
+.popup .pm { color: var(--muted); margin: 2px 0 6px; }
+.popup .ph { font-weight: 600; margin: 8px 0 2px; }
+.popup table { width: 100%; border-collapse: collapse; }
+.popup td { padding: 3px 4px 3px 0; border-top: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
+.popup td:last-child { white-space: normal; color: var(--muted); }
+.popup td small { display: block; font-size: 10px; }
+.popup tr.main td { background: #e9f9f0; }
+.popup .pf { color: var(--muted); font-size: 10px; margin-top: 6px; }

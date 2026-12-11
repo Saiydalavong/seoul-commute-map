@@ -1,5 +1,5 @@
 import { MODES, bbox, pointInPolygons, type LngLat, type Mode } from "@/lib/geo";
-import { has, homesInBox, transitArea, transitEstimate, valhallaIsochrones, type Area } from "@/lib/providers";
+import { has, homesInBox, transitArea, transitEstimate, valhallaIsochrones, valhallaMatrix, type Area } from "@/lib/providers";
 import { HOUSING_TYPES, dealsFor, geocodeBuildings, groupBuildings, recentMonths, type Building, type HousingType } from "@/lib/housing";
 import { nearSeoul, nearestGu, type Gu } from "@/lib/seoul";
 
@@ -26,17 +26,18 @@ export async function POST(req: Request) {
 
   const notes: string[] = [];
 
-  // 1. Reachable areas. The selected mode gets contours ending at the chosen time; other modes get 15/30/45/60 bands.
+  // 1. Reachable area of the selected mode (for the map and to pick districts). Contours at 1/4..4/4 of the time are
+  //    kept only as a fallback when the per-home network time below cannot be computed.
   const quarter = [0.25, 0.5, 0.75, 1].map((f) => Math.max(5, Math.round(minutes * f)));
   const bands: Partial<Record<Mode, Bands>> = {};
   let area: Area | null = null;
-  for (const m of ["car", "motorcycle", "walk"] as const) {
+  if (mode !== "transit") {
     try {
-      const res = await valhallaIsochrones(lat, lng, m, m === mode ? quarter : [15, 30, 45, 60]);
-      bands[m] = { times: res.map((r) => r.minutes), polys: res.map((r) => r.area.polygons) };
-      if (m === mode) area = res[res.length - 1].area;
+      const res = await valhallaIsochrones(lat, lng, mode, quarter);
+      bands[mode] = { times: res.map((r) => r.minutes), polys: res.map((r) => r.area.polygons) };
+      area = res[res.length - 1].area;
     } catch (e) {
-      notes.push(`Could not get ${m} area: ${String(e)}`);
+      notes.push(`Could not get ${mode} area: ${String(e)}`);
     }
   }
   const transit = await transitArea(lat, lng, mode === "transit" ? minutes : 60, mode === "transit");
@@ -66,12 +67,19 @@ export async function POST(req: Request) {
     notes.push("Housing prices cover Seoul only for now; parts of Gyeonggi and Incheon inside the area are not listed.");
 
   // 3. Housing: real transactions (data.go.kr) placed with Kakao (or NCP) geocoding. Fallback: named complexes from OpenStreetMap.
+  // Candidates: inside the transit area, or (road modes) inside the area's box with a ~1 km margin, because the
+  // drawn area is smoothed; the network time below decides which of them are really within reach.
+  const margin = 0.01;
+  const candidate = (lng_: number, lat_: number) =>
+    mode === "transit"
+      ? pointInPolygons(lng_, lat_, area!.polygons)
+      : lat_ >= bb.s - margin && lat_ <= bb.n + margin && lng_ >= bb.w - margin && lng_ <= bb.e + margin;
   let homes: (Building & { lat: number; lng: number })[] = [];
   let housingSource = "molit";
   if (process.env.DATA_GO_KR_KEY && has.geocoder()) {
     const deals = await dealsFor(guList, types, months);
     const placed = await geocodeBuildings(groupBuildings(deals));
-    homes = placed.filter((b) => pointInPolygons(b.lng!, b.lat!, area!.polygons)) as typeof homes;
+    homes = placed.filter((b) => candidate(b.lng!, b.lat!)) as typeof homes;
     if (!deals.length) notes.push("No transactions came back from data.go.kr. Check the DATA_GO_KR_KEY and that the 6 transaction APIs are approved.");
   } else {
     housingSource = "osm";
@@ -79,24 +87,41 @@ export async function POST(req: Request) {
     try {
       const osm = await homesInBox(bb);
       homes = osm
-        .filter((h) => pointInPolygons(h.lng, h.lat, area!.polygons))
+        .filter((h) => candidate(h.lng, h.lat))
         .map((h) => ({ key: h.id, type: "apartment", name: h.name, address: "", gu: nearestGu(h.lat, h.lng).ko, dong: "", deals: 0, lat: h.lat, lng: h.lng }));
     } catch (e) {
       notes.push(`Could not load buildings from OpenStreetMap: ${String(e)}`);
     }
   }
 
-  // 4. Commute from each home by every mode (estimates; exact times load when you click a home).
+  // 4. Commute from each home to the workplace by every mode.
+  //    Car, motorbike, walk: road-network time for this exact home (Valhalla matrix, free-flow, no live traffic).
+  //    Transit: estimate from the ODsay probe (or ~18 km/h); the exact ODsay trip loads when you click a home.
   const work = { lat, lng };
-  const list = homes.map((h) => ({
-    ...h,
-    commute: {
-      car: bandOf(bands.car ?? null, h.lng, h.lat),
-      motorcycle: bandOf(bands.motorcycle ?? null, h.lng, h.lat),
-      walk: bandOf(bands.walk ?? null, h.lng, h.lat),
-      transit: transitEstimate(work, h, transit),
-    },
-  }));
+  const roadModes = ["car", "motorcycle", "walk"] as const;
+  const net = Object.fromEntries(
+    await Promise.all(roadModes.map(async (m) => [m, await valhallaMatrix(homes, work, m).catch(() => homes.map(() => null))] as const)),
+  ) as Record<(typeof roadModes)[number], ({ minutes: number; km: number } | null)[]>;
+  const failed = roadModes.filter((m) => homes.length && net[m].every((x) => x === null));
+  if (failed.length) notes.push(`Could not get road-network times for ${failed.join(", ")}; showing time bands instead.`);
+  let list = homes.map((h, i) => {
+    const commute = {} as Record<Mode, number | null>;
+    const km = {} as Record<Mode, number | null>;
+    const exact = {} as Record<Mode, boolean>;
+    for (const m of roadModes) {
+      const n = net[m][i];
+      commute[m] = n ? n.minutes : bandOf(bands[m] ?? null, h.lng, h.lat);
+      km[m] = n ? Math.round(n.km * 10) / 10 : null;
+      exact[m] = !!n;
+    }
+    commute.transit = transitEstimate(work, h, transit);
+    km.transit = null;
+    exact.transit = false;
+    return { ...h, commute, km, exact };
+  });
+  // Road modes: keep homes whose network time is within the limit (or, without one, that lie inside the drawn area).
+  if (mode !== "transit")
+    list = list.filter((h) => (h.exact[mode] ? h.commute[mode]! <= minutes : pointInPolygons(h.lng, h.lat, area!.polygons)));
 
   // 5. Summary by housing type.
   const summary = HOUSING_TYPES.map((t) => {
@@ -119,6 +144,7 @@ export async function POST(req: Request) {
     summary,
     homes: list,
     bands: { car: bands.car?.times, motorcycle: bands.motorcycle?.times, walk: bands.walk?.times },
+    timing: { car: "network", motorcycle: "network", walk: "network", transit: "estimate" },
     notes,
   });
 }
