@@ -249,3 +249,5 @@ button.irow:hover { background: rgba(0, 0, 0, 0.03); }
   .map.with-sheet > .filterbar { right: 12px; }
   .fpop { width: min(340px, calc(100vw - 24px)); }
 }
+.fpill.main { background: #1d1d1f; color: #fff; }
+.fpill.main:hover { background: #333336; }

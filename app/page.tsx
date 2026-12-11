@@ -163,7 +163,7 @@ export default function Page() {
   // Types loaded by the last search (the type filter can only show these until the next search).
   const [searchedTypes, setSearchedTypes] = useState<HousingType[]>([]);
   // Which filter drop-down on the map bar is open.
-  const [openFilter, setOpenFilter] = useState<"type" | "deal" | "year" | null>(null);
+  const [openFilter, setOpenFilter] = useState<"mode" | "time" | "type" | "deal" | "year" | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!openFilter) return;
@@ -258,8 +258,10 @@ export default function Page() {
     setPlaces(j.places ?? []);
   }
 
+  const searchId = useRef(0);
   async function explore() {
     if (!work) return;
+    const id = ++searchId.current;
     setLoading(true);
     setSearchedTypes(types);
     setError("");
@@ -271,15 +273,32 @@ export default function Page() {
         body: JSON.stringify({ lat: work.lat, lng: work.lng, mode, minutes, types }),
       });
       const j = await r.json();
+      if (id !== searchId.current) return; // a newer search has started
       if (!r.ok) throw new Error(j.error || "Search failed");
       setResult(j);
     } catch (e) {
+      if (id !== searchId.current) return;
       setError(String((e as Error).message || e));
       setResult(null);
     } finally {
-      setLoading(false);
+      if (id === searchId.current) setLoading(false);
     }
   }
+  // After a first search, changing the mode or the time searches again by itself (after a short pause for the slider).
+  const exploreRef = useRef(explore);
+  exploreRef.current = explore;
+  const hasResult = !!result;
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) {
+      firstRun.current = false;
+      return;
+    }
+    if (!hasResult) return;
+    const t = setTimeout(() => exploreRef.current(), 600);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, minutes]);
 
   /**
    * Price slider scale for the chosen deal, from the homes found: lowest price up to the 95th percentile, so a few very
@@ -586,10 +605,27 @@ export default function Page() {
           />
     </>
   );
+  const modeCtl = (
+    <div className="seg">
+      {MODES.map((m) => (
+        <button key={m} className={m === mode ? "on" : ""} onClick={() => setMode(m)}>
+          {MODE_INFO[m].icon} {MODE_INFO[m].label}
+        </button>
+      ))}
+    </div>
+  );
+  const timeCtl = (
+    <div className="row">
+      <input type="range" min={5} max={60} step={5} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} />
+      <b>{minutes} min</b>
+    </div>
+  );
   const priceSet = deal !== "all" && (priceMin != null || priceMax != null);
   const yearSet = yearMin != null || yearMax != null;
   const typeSet = types.length < 3;
   const pills = [
+    { k: "mode" as const, set: true, label: `${MODE_INFO[mode].icon} ${MODE_INFO[mode].label}`, title: "How you commute", ctl: modeCtl },
+    { k: "time" as const, set: true, label: `⏱️ ${minutes} min`, title: "Max travel time", ctl: timeCtl },
     {
       k: "type" as const,
       set: typeSet,
@@ -653,25 +689,6 @@ export default function Page() {
           )}
           <p className="sub">Or click the map to drop a pin.</p>
           {work && <div className="work">🏢 <b>{work.name}</b> · {work.address}</div>}
-        </div>
-
-        <div className="group">
-          <label className="lbl">How you commute</label>
-          <div className="seg">
-            {MODES.map((m) => (
-              <button key={m} className={m === mode ? "on" : ""} onClick={() => setMode(m)}>
-                {MODE_INFO[m].icon} {MODE_INFO[m].label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="group">
-          <label className="lbl">Max travel time</label>
-          <div className="row">
-            <input type="range" min={5} max={60} step={5} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} />
-            <b>{minutes} min</b>
-          </div>
         </div>
 
         <button className="go" disabled={!work || loading || !types.length} onClick={explore}>
@@ -785,13 +802,14 @@ export default function Page() {
         <div className="filterbar" ref={barRef}>
           {pills.map((p) => (
             <div key={p.k} className="fwrap">
-              <button className={`fpill ${p.set ? "set" : ""} ${openFilter === p.k ? "open" : ""}`} onClick={() => setOpenFilter(openFilter === p.k ? null : p.k)}>
+              <button className={`fpill ${p.k === "mode" || p.k === "time" ? "main" : p.set ? "set" : ""} ${openFilter === p.k ? "open" : ""}`} onClick={() => setOpenFilter(openFilter === p.k ? null : p.k)}>
                 {p.label} <span className="chev">▾</span>
               </button>
               {openFilter === p.k && (
                 <div className="fpop">
                   <label className="lbl">{p.title}</label>
                   {p.ctl}
+                  {(p.k === "mode" || p.k === "time") && <p className="sub">{result ? "The map updates by itself." : "Then press Find Homes."}</p>}
                 </div>
               )}
             </div>
@@ -799,7 +817,7 @@ export default function Page() {
           {(typeSet || deal !== "all" || yearSet) && (
             <button className="fpill reset" onClick={resetFilters}>Reset</button>
           )}
-          {result && <span className="fcount">{filtered.length} of {result.homes.length} homes</span>}
+          {loading ? <span className="fcount">Searching…</span> : result && <span className="fcount">{filtered.length} of {result.homes.length} homes</span>}
         </div>
         {mapError && <div className="nomap">{mapError}</div>}
         {showCompare && cmpHomes.length === 2 && result ? (
