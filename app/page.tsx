@@ -165,6 +165,9 @@ export default function Page() {
   const [error, setError] = useState("");
   const [sort, setSort] = useState<"commute" | "priceLow" | "priceHigh" | "deals">("commute");
   const [selected, setSelected] = useState<string | null>(null);
+  // Up to two homes to compare side by side, and whether the compare panel is open.
+  const [compare, setCompare] = useState<string[]>([]);
+  const [showCompare, setShowCompare] = useState(false);
   const [trips, setTrips] = useState<Record<string, Trips | "loading">>({});
   const [deal, setDeal] = useState<Deal>("all");
   // Price range in 만원; null = no limit on that side (slider at its end).
@@ -339,6 +342,7 @@ export default function Page() {
     for (const h of filtered) {
       const el = document.createElement("div");
       el.className = "pin";
+      el.dataset.key = h.key;
       el.style.background = TYPE_HEX[h.type];
       el.title = h.name;
       const label = pinLabel(h, deal);
@@ -354,6 +358,27 @@ export default function Page() {
     }
   }, [filtered, deal, mapReady]);
 
+  // When a home is chosen (or two are compared), fade the other pins so the chosen ones stand out.
+  useEffect(() => {
+    const box = mapEl.current?.parentElement;
+    if (!box) return;
+    const focus = new Set([...(selected ? [selected] : []), ...compare]);
+    box.classList.toggle("focus", focus.size > 0);
+    box.querySelectorAll<HTMLElement>(".pin").forEach((el) => {
+      const k = el.dataset.key ?? "";
+      el.classList.toggle("on", focus.has(k));
+      const ci = compare.indexOf(k);
+      el.dataset.cmp = ci >= 0 ? "AB"[ci] : "";
+    });
+  }, [selected, compare, filtered, deal, mapReady]);
+  // A new search clears the compare list.
+  useEffect(() => {
+    setCompare([]);
+    setShowCompare(false);
+  }, [result]);
+  const toggleCompare = (k: string) =>
+    setCompare((c) => (c.includes(k) ? c.filter((x) => x !== k) : [...c, k].slice(-2)));
+  const cmpHomes = result ? compare.map((k) => result.homes.find((x) => x.key === k)).filter((x): x is Home => !!x) : [];
   const pick = useCallback(
     async (h: Home) => {
       setSelected(h.key);
@@ -705,7 +730,41 @@ export default function Page() {
       <main className="map">
         <div ref={mapEl} />
         {mapError && <div className="nomap">{mapError}</div>}
-        {selHome && result && <DetailSheet h={selHome} result={result} work={work} tr={trips[selHome.key]} routeMode={routeMode} setRouteMode={setRouteMode} route={routeFor(selHome, routeMode)} onClose={() => setSelected(null)} />}
+        {showCompare && cmpHomes.length === 2 && result ? (
+          <CompareSheet a={cmpHomes[0]} b={cmpHomes[1]} result={result} work={work} trips={trips} onClose={() => setShowCompare(false)} onPick={(h) => (setShowCompare(false), pick(h))} />
+        ) : (
+          selHome &&
+          result && (
+            <DetailSheet
+              h={selHome}
+              result={result}
+              work={work}
+              tr={trips[selHome.key]}
+              routeMode={routeMode}
+              setRouteMode={setRouteMode}
+              route={routeFor(selHome, routeMode)}
+              onClose={() => setSelected(null)}
+              inCompare={compare.includes(selHome.key)}
+              onCompare={() => toggleCompare(selHome.key)}
+            />
+          )
+        )}
+        {cmpHomes.length > 0 && !showCompare && (
+          <div className="cmpbar">
+            {cmpHomes.map((h, i) => (
+              <span key={h.key} className="cmpchip">
+                <i>{"AB"[i]}</i>
+                <span onClick={() => pick(h)}>{h.name}</span>
+                <button onClick={() => toggleCompare(h.key)} aria-label="Remove">×</button>
+              </span>
+            ))}
+            {cmpHomes.length < 2 ? (
+              <em>Choose one more home to compare</em>
+            ) : (
+              <button className="cmpgo" onClick={() => setShowCompare(true)}>Compare</button>
+            )}
+          </div>
+        )}
 
       </main>
     </div>
@@ -761,6 +820,68 @@ function DualSlider(p: {
   );
 }
 
+/** Two homes side by side. The better value in each row (cheaper, closer, bigger, newer) is shown in green. */
+function CompareSheet(p: { a: Home; b: Home; result: Result; work: Place | null; trips: Record<string, Trips | "loading">; onClose: () => void; onPick: (h: Home) => void }) {
+  const { a, b, result } = p;
+  const PY = 3.3058;
+  type Row = { k: string; f: (h: Home) => number | null | undefined; show: (h: Home) => string; better?: "low" | "high" };
+  const t = (h: Home, m: Mode) => {
+    const x = modeTime(h, m, p.trips[h.key], result.bands[m]);
+    return { text: x.text, n: h.commute[m] };
+  };
+  const rows: (Row | string)[] = [
+    "Home",
+    { k: "Type", f: () => null, show: (h) => TYPE_INFO[h.type].label },
+    { k: "Area", f: () => null, show: (h) => `${h.gu} ${h.dong}` },
+    { k: "Size", f: (h) => h.medianAreaM2, show: (h) => (h.medianAreaM2 ? `${h.medianAreaM2.toFixed(0)} m² · ${(h.medianAreaM2 / PY).toFixed(0)}평` : "–"), better: "high" },
+    { k: "Built", f: (h) => h.buildYear, show: (h) => (h.buildYear ? `${h.buildYear}` : "–"), better: "high" },
+    { k: "Floors", f: () => null, show: (h) => (h.floorMin == null ? "–" : h.floorMin === h.floorMax ? `${h.floorMin}F` : `${h.floorMin}–${h.floorMax}F`) },
+    "Prices",
+    { k: "Buy", f: (h) => h.sale?.median, show: (h) => won(h.sale?.median), better: "low" },
+    { k: "Buy per 평", f: (h) => (h.sale && h.medianAreaM2 ? h.sale.median / (h.medianAreaM2 / PY) : null), show: (h) => (h.sale && h.medianAreaM2 ? won(Math.round(h.sale.median / (h.medianAreaM2 / PY))) : "–"), better: "low" },
+    { k: "Jeonse", f: (h) => h.jeonse?.median, show: (h) => won(h.jeonse?.median), better: "low" },
+    { k: "Monthly", f: (h) => h.monthly?.medianRent, show: (h) => (h.monthly ? `${won(h.monthly.medianDeposit)} / ${won(h.monthly.medianRent)}` : "–"), better: "low" },
+    { k: "Deals", f: () => null, show: (h) => String(h.deals) },
+    `Commute to ${p.work?.name ?? "workplace"}`,
+    ...MODES.map((m): Row => ({ k: `${MODE_INFO[m].icon} ${MODE_INFO[m].label}`, f: (h) => t(h, m).n, show: (h) => t(h, m).text, better: "low" })),
+  ];
+  const win = (r: Row, h: Home, o: Home) => {
+    const x = r.f(h), y = r.f(o);
+    if (!r.better || x == null || y == null || x === y) return false;
+    return r.better === "low" ? x < y : x > y;
+  };
+  return (
+    <aside className="sheet cmp" aria-label="Compare homes">
+      <div className="sheet-head">
+        <h2>Compare</h2>
+        <button className="close" onClick={p.onClose} aria-label="Close">×</button>
+      </div>
+      <div className="cmpgrid">
+        <div />
+        {[a, b].map((h, i) => (
+          <button key={h.key} className="cmphead" onClick={() => p.onPick(h)}>
+            <i>{"AB"[i]}</i>
+            <span className="badge" style={{ background: TYPE_HEX[h.type] }}>{TYPE_INFO[h.type].label}</span>
+            <b>{h.name}</b>
+          </button>
+        ))}
+        {rows.map((r, i) =>
+          typeof r === "string" ? (
+            <h4 key={i}>{r}</h4>
+          ) : (
+            <div key={i} className="cmprow">
+              <span>{r.k}</span>
+              <span className={win(r, a, b) ? "win" : ""}>{r.show(a)}</span>
+              <span className={win(r, b, a) ? "win" : ""}>{r.show(b)}</span>
+            </div>
+          ),
+        )}
+      </div>
+      <p className="foot">Green = the better of the two (lower price or time, bigger, newer). Click a name to see its details and route.</p>
+    </aside>
+  );
+}
+
 /** The details of one home, in a panel fixed over the right side of the map (so the route stays visible). */
 function DetailSheet(p: {
   h: Home;
@@ -771,6 +892,8 @@ function DetailSheet(p: {
   setRouteMode: (m: Mode) => void;
   route: { mode: Mode; trip: Trip | "loading" | undefined };
   onClose: () => void;
+  inCompare: boolean;
+  onCompare: () => void;
 }) {
   const { h, result, work, tr, routeMode, route } = p;
   type Fact = [string, string, string, string?];
@@ -801,6 +924,9 @@ function DetailSheet(p: {
         </div>
         <button className="close" onClick={p.onClose} aria-label="Close">×</button>
       </div>
+      <button className={`cmpbtn ${p.inCompare ? "on" : ""}`} onClick={p.onCompare}>
+        {p.inCompare ? "✓ Added to compare" : "⇄ Add to compare"}
+      </button>
 
       <div className="facts">
         {facts.map(([icon, k, v, sub]) => (
