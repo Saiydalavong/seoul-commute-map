@@ -27,7 +27,18 @@ export type Deal = {
   /** 만원 per month, monthly rent only */
   monthly?: number;
   ym: string;
+  /** Day of the month the deal was signed. */
+  day?: number;
+  /** Road-name address (도로명), when the API gives it. */
+  road?: string;
+  /** Villa sub-type: 연립 (row house) or 다세대 (multi-family). */
+  subtype?: string;
+  /** Rent contracts: 신규 (new) or 갱신 (renewal). */
+  contract?: string;
 };
+
+/** One recent deal, shown in the home's details. */
+export type RecentDeal = { kind: Deal["kind"]; amount: number; monthly?: number; areaM2: number; floor?: number; date: string; contract?: string };
 
 const num = (s?: string) => (s ? Number(s.replace(/,/g, "").trim()) : NaN);
 
@@ -76,6 +87,10 @@ async function fetchMonth(type: HousingType, which: "trade" | "rent", gu: Gu, ym
         floor: num(it.floor) || undefined,
         buildYear: num(it.buildYear) || undefined,
         ym,
+        day: num(it.dealDay) || undefined,
+        road: it.roadNm ? [it.roadNm, [num(it.roadNmBonbun), num(it.roadNmBubun)].filter((x) => x > 0).join("-")].filter(Boolean).join(" ") : undefined,
+        subtype: it.houseType || undefined,
+        contract: it.contractType || undefined,
       };
       if (which === "trade") {
         if (it.cdealType === "O") continue; // cancelled deal
@@ -137,6 +152,20 @@ export type Building = {
   dong: string;
   buildYear?: number;
   medianAreaM2?: number;
+  /** Smallest and largest unit traded (m², 전용면적). */
+  areaMin?: number;
+  areaMax?: number;
+  /** Lowest and highest floor traded. */
+  floorMin?: number;
+  floorMax?: number;
+  /** Road-name address. */
+  road?: string;
+  /** Villa sub-type (연립 / 다세대). */
+  subtype?: string;
+  /** Date of the newest deal (YYYY-MM-DD). */
+  lastDeal?: string;
+  /** Newest deals first, up to 8. */
+  recent?: RecentDeal[];
   sale?: { median: number; min: number; max: number; count: number };
   jeonse?: { median: number; count: number };
   monthly?: { medianDeposit: number; medianRent: number; count: number };
@@ -166,6 +195,13 @@ export function groupBuildings(deals: Deal[]): Building[] {
     const sales = ds.filter((d) => d.kind === "sale").map((d) => d.amount);
     const jeonse = ds.filter((d) => d.kind === "jeonse").map((d) => d.amount);
     const monthly = ds.filter((d) => d.kind === "monthly");
+    const areas = ds.map((d) => d.areaM2).filter((x) => x > 0);
+    const floors = ds.map((d) => d.floor).filter((x): x is number => x != null && !Number.isNaN(x));
+    const date = (d: Deal) => `${d.ym.slice(0, 4)}-${d.ym.slice(4)}-${String(d.day ?? 1).padStart(2, "0")}`;
+    const recent = [...ds]
+      .sort((a, b) => date(b).localeCompare(date(a)))
+      .slice(0, 8)
+      .map((d) => ({ kind: d.kind, amount: d.amount, monthly: d.monthly, areaM2: d.areaM2, floor: d.floor, date: date(d), contract: d.contract }));
     out.push({
       key,
       type: d0.type,
@@ -174,7 +210,15 @@ export function groupBuildings(deals: Deal[]): Building[] {
       gu: d0.gu,
       dong: d0.dong,
       buildYear: ds.find((d) => d.buildYear)?.buildYear,
-      medianAreaM2: median(ds.map((d) => d.areaM2).filter((x) => x > 0)),
+      medianAreaM2: median(areas),
+      areaMin: areas.length ? Math.min(...areas) : undefined,
+      areaMax: areas.length ? Math.max(...areas) : undefined,
+      floorMin: floors.length ? Math.min(...floors) : undefined,
+      floorMax: floors.length ? Math.max(...floors) : undefined,
+      road: ds.find((d) => d.road)?.road,
+      subtype: ds.find((d) => d.subtype)?.subtype,
+      lastDeal: recent[0]?.date,
+      recent,
       sale: sales.length ? { median: median(sales), min: Math.min(...sales), max: Math.max(...sales), count: sales.length } : undefined,
       jeonse: jeonse.length ? { median: median(jeonse), count: jeonse.length } : undefined,
       monthly: monthly.length

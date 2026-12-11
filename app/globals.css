@@ -172,3 +172,18 @@ button.irow:hover { background: rgba(0, 0, 0, 0.03); }
 
 /* Housing type chips: icon + label */
 .chip-btn .ti { font-size: 15px; margin-right: 2px; }
+
+/* Home facts: clear tiles at the top of the details panel. */
+.sheet .addr { color: var(--muted); font-size: 13px; margin: 2px 0 0; }
+.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.fact { display: flex; gap: 8px; align-items: flex-start; background: #fff; border-radius: 12px; padding: 10px; box-shadow: 0 0 0 0.5px var(--line); }
+.fact .fi { font-size: 18px; line-height: 1.2; }
+.fact small { display: block; font-size: 11px; color: var(--faint); font-weight: 500; }
+.fact b { display: block; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.fact em { display: block; font-style: normal; font-size: 11px; color: var(--muted); margin-top: 1px; }
+.irow.deal > span:first-child { display: flex; align-items: center; gap: 8px; font-weight: 400; }
+.irow.deal small { color: var(--muted); font-size: 12px; }
+.kd { font-size: 11px; font-weight: 600; border-radius: 6px; padding: 2px 6px; }
+.kd-sale { background: rgba(0, 122, 255, 0.12); color: #0062cc; }
+.kd-jeonse { background: rgba(52, 199, 89, 0.15); color: #1e8e3e; }
+.kd-monthly { background: rgba(255, 149, 0, 0.15); color: #b36200; }

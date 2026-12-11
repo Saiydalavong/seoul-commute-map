@@ -20,6 +20,14 @@ type Home = {
   dong: string;
   buildYear?: number;
   medianAreaM2?: number;
+  areaMin?: number;
+  areaMax?: number;
+  floorMin?: number;
+  floorMax?: number;
+  road?: string;
+  subtype?: string;
+  lastDeal?: string;
+  recent?: { kind: "sale" | "jeonse" | "monthly"; amount: number; monthly?: number; areaM2: number; floor?: number; date: string; contract?: string }[];
   sale?: { median: number; min: number; max: number; count: number };
   jeonse?: { median: number; count: number };
   monthly?: { medianDeposit: number; medianRent: number; count: number };
@@ -669,7 +677,7 @@ export default function Page() {
                     </h3>
                     <div className="meta">
                       {h.gu} {h.dong}
-                      {h.medianAreaM2 ? ` · ${h.medianAreaM2} m² (${(h.medianAreaM2 / 3.3058).toFixed(0)}평)` : ""}
+                      {h.medianAreaM2 ? ` · ${h.medianAreaM2.toFixed(0)} m² (${(h.medianAreaM2 / 3.3058).toFixed(0)}평)` : ""}
                       {h.buildYear ? ` · built ${h.buildYear}` : ""}
                     </div>
                     {result.housingSource === "molit" && (
@@ -735,7 +743,22 @@ function DetailSheet(p: {
   onClose: () => void;
 }) {
   const { h, result, work, tr, routeMode, route } = p;
-  const meta = [`${h.gu} ${h.dong}`.trim(), h.medianAreaM2 ? `${h.medianAreaM2} m² · ${(h.medianAreaM2 / 3.3058).toFixed(0)}평` : "", h.buildYear ? `Built ${h.buildYear}` : ""].filter(Boolean).join(" · ");
+  type Fact = [string, string, string, string?];
+  const PY = 3.3058;
+  const m2 = (x: number) => `${x.toFixed(0)} m²`;
+  const py = (x: number) => `${(x / PY).toFixed(0)}평`;
+  const age = h.buildYear ? new Date().getFullYear() - h.buildYear : null;
+  const range = (a?: number, b?: number, f: (x: number) => string = String) => (a == null ? null : a === b || b == null ? f(a) : `${f(a)} – ${f(b)}`);
+  const facts: Fact[] = [
+    ["📍", "Area", `${h.gu} ${h.dong}`.trim()],
+    ...(h.medianAreaM2 ? [["📐", "Size", `${m2(h.medianAreaM2)} · ${py(h.medianAreaM2)}`, h.areaMin !== h.areaMax ? `units ${range(h.areaMin, h.areaMax, (x) => x.toFixed(0))} m²` : "usable area"] as Fact] : []),
+    ...(h.buildYear ? [["🏗️", "Built", String(h.buildYear), age! <= 0 ? "new" : `${age} years old`] as Fact] : []),
+    ...(h.floorMin != null ? [["🪜", "Floors", range(h.floorMin, h.floorMax, (x) => `${x}F`)!, "of deals"] as Fact] : []),
+    ...(h.subtype === "연립" || h.subtype === "다세대" ? [["🏠", "Kind", h.subtype === "연립" ? "Row house" : h.subtype === "다세대" ? "Multi-family" : h.subtype, h.subtype] as Fact] : []),
+    ["🧾", "Deals", String(h.deals), h.lastDeal ? `last ${h.lastDeal}` : "recent months"],
+  ];
+  const perPy = h.sale && h.medianAreaM2 ? h.sale.median / (h.medianAreaM2 / PY) : null;
+  const KIND_LABEL = { sale: "Buy", jeonse: "Jeonse", monthly: "Monthly" } as const;
   const KIND_ICON: Record<Segment["kind"], string> = { walk: "🚶", subway: "🚇", bus: "🚌", road: MODE_INFO[route.mode].icon };
   const trip = route.trip;
   return (
@@ -744,9 +767,22 @@ function DetailSheet(p: {
         <div>
           <span className="badge" style={{ background: TYPE_HEX[h.type] }}>{TYPE_INFO[h.type].label}</span>
           <h2>{h.name}</h2>
-          <p className="sub">{meta}</p>
+          <p className="addr">{h.road ? `${h.gu} ${h.road}` : h.address.replace("서울특별시 ", "")}</p>
         </div>
         <button className="close" onClick={p.onClose} aria-label="Close">×</button>
+      </div>
+
+      <div className="facts">
+        {facts.map(([icon, k, v, sub]) => (
+          <div key={k} className="fact">
+            <span className="fi">{icon}</span>
+            <div>
+              <small>{k}</small>
+              <b>{v}</b>
+              {sub && <em>{sub}</em>}
+            </div>
+          </div>
+        ))}
       </div>
 
       {(h.sale || h.jeonse || h.monthly) && (
@@ -756,7 +792,7 @@ function DetailSheet(p: {
             {h.sale && (
               <div className="irow">
                 <span>Buy</span>
-                <span className="v"><b>{won(h.sale.median)}</b><small>{won(h.sale.min)} – {won(h.sale.max)} · {h.sale.count} deals</small></span>
+                <span className="v"><b>{won(h.sale.median)}</b><small>{won(h.sale.min)} – {won(h.sale.max)} · {h.sale.count} deals{perPy ? ` · ${won(Math.round(perPy))}/평` : ""}</small></span>
               </div>
             )}
             {h.jeonse && (
@@ -771,6 +807,23 @@ function DetailSheet(p: {
                 <span className="v"><b>{won(h.monthly.medianDeposit)} / {won(h.monthly.medianRent)}</b><small>deposit / rent · {h.monthly.count} deals</small></span>
               </div>
             )}
+          </div>
+        </section>
+      )}
+
+      {!!h.recent?.length && (
+        <section>
+          <h4>Recent deals</h4>
+          <div className="inset">
+            {h.recent.map((d, i) => (
+              <div key={i} className="irow deal">
+                <span>
+                  <span className={`kd kd-${d.kind}`}>{KIND_LABEL[d.kind]}</span>
+                  <small>{d.date.slice(2).replace(/-/g, ".")} · {d.areaM2.toFixed(0)} m²{d.floor != null ? ` · ${d.floor}F` : ""}{d.contract ? ` · ${d.contract}` : ""}</small>
+                </span>
+                <span className="v"><b>{d.kind === "monthly" ? `${won(d.amount)} / ${won(d.monthly)}` : won(d.amount)}</b></span>
+              </div>
+            ))}
           </div>
         </section>
       )}
