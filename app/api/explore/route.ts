@@ -25,6 +25,13 @@ export async function POST(req: Request) {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return Response.json({ error: "lat and lng are required" }, { status: 400 });
 
   const notes: string[] = [];
+  // Seconds spent in each step, returned as `timings` (and logged) to see what is slow on the server.
+  const t0 = Date.now();
+  const timings: Record<string, number> = {};
+  const lap = (k: string) => {
+    timings[k] = Math.round((Date.now() - t0) / 100) / 10;
+    console.log(`[explore] ${k} done at ${timings[k]} s`);
+  };
 
   // 1. Reachable area of the selected mode (for the map and to pick districts). Contours at 1/4..4/4 of the time are
   //    kept only as a fallback when the per-home network time below cannot be computed.
@@ -40,6 +47,7 @@ export async function POST(req: Request) {
       notes.push(`Could not get ${mode} area: ${String(e)}`);
     }
   }
+  lap("area");
   const transit = await transitArea(lat, lng, mode === "transit" ? minutes : 60, mode === "transit");
   if (mode === "transit") area = transit.area;
   if (!area || !area.polygons.length) return Response.json({ error: "Could not compute the reachable area.", notes }, { status: 502 });
@@ -77,8 +85,11 @@ export async function POST(req: Request) {
   let homes: (Building & { lat: number; lng: number })[] = [];
   let housingSource = "molit";
   if (process.env.DATA_GO_KR_KEY && has.geocoder()) {
+    lap("transitArea");
     const deals = await dealsFor(guList, types, months);
+    lap("prices");
     const placed = await geocodeBuildings(groupBuildings(deals));
+    lap("geocode");
     homes = placed.filter((b) => candidate(b.lng!, b.lat!)) as typeof homes;
     if (!deals.length) notes.push("No transactions came back from data.go.kr. Check the DATA_GO_KR_KEY and that the 6 transaction APIs are approved.");
   } else {
@@ -99,6 +110,7 @@ export async function POST(req: Request) {
   //    Transit: estimate from the ODsay probe (or ~18 km/h); the exact ODsay trip loads when you click a home.
   const work = { lat, lng };
   const roadModes = ["car", "motorcycle", "walk"] as const;
+  lap("homes");
   const net = Object.fromEntries(
     await Promise.all(roadModes.map(async (m) => [m, await valhallaMatrix(homes, work, m).catch(() => homes.map(() => null))] as const)),
   ) as Record<(typeof roadModes)[number], ({ minutes: number; km: number } | null)[]>;
@@ -133,6 +145,8 @@ export async function POST(req: Request) {
     return { type: t, buildings: hs.length, deals: hs.reduce((s, h) => s + h.deals, 0), medianSale: med(sales), medianJeonse: med(jeonse), medianMonthlyRent: med(rent) };
   });
 
+  lap("network");
+  console.log(`[explore] ${mode} ${minutes} min, ${list.length} homes, seconds:`, JSON.stringify(timings));
   return Response.json({
     workplace: work,
     mode,
@@ -146,6 +160,7 @@ export async function POST(req: Request) {
     bands: { car: bands.car?.times, motorcycle: bands.motorcycle?.times, walk: bands.walk?.times },
     timing: { car: "network", motorcycle: "network", walk: "network", transit: "estimate" },
     notes,
+    timings,
   });
 }
 

@@ -28,7 +28,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const kakao = async (path: string, params: Record<string, string | number>) => {
   const qs = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
   for (let attempt = 0; ; attempt++) {
-    const r = await fetch(`https://dapi.kakao.com${path}?${qs}`, { headers: { Authorization: `KakaoAK ${env("KAKAO_REST_API_KEY")}` } });
+    const r = await fetch(`https://dapi.kakao.com${path}?${qs}`, { headers: { Authorization: `KakaoAK ${env("KAKAO_REST_API_KEY")}` }, signal: AbortSignal.timeout(8000) });
     if (r.ok) return r.json();
     const text = await r.text();
     const limited = r.status === 429 || /"code"\s*:\s*-10\b/.test(text);
@@ -133,7 +133,7 @@ export async function valhallaIsochrones(lat: number, lng: number, mode: Mode, t
   const costing = mode === "car" ? "auto" : mode === "motorcycle" ? "motorcycle" : "pedestrian";
   const sorted = [...new Set(times.map((t) => Math.max(1, Math.round(t))))].sort((a, b) => a - b).slice(-4);
   const body = { locations: [{ lat, lon: lng }], costing, contours: sorted.map((time) => ({ time })), polygons: true, denoise: 0.3, generalize: 50 };
-  const r = await fetch(`${VALHALLA()}/isochrone?json=${encodeURIComponent(JSON.stringify(body))}`, { headers: UA });
+  const r = await fetch(`${VALHALLA()}/isochrone?json=${encodeURIComponent(JSON.stringify(body))}`, { headers: UA, signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(`Valhalla isochrone failed (${r.status})`);
   const j = await r.json();
   const byTime = new Map<number, LngLat[][][]>();
@@ -176,7 +176,7 @@ export async function valhallaMatrix(
     const body = { sources, targets: [{ lat: to.lat, lon: to.lng }], costing };
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const r = await fetch(`${VALHALLA()}/sources_to_targets`, { method: "POST", headers: { ...UA, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const r = await fetch(`${VALHALLA()}/sources_to_targets`, { method: "POST", headers: { ...UA, "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(25000) });
         if (!r.ok) throw new Error(`HTTP ${r.status} ${(await r.text()).slice(0, 100)}`);
         const rows: { time: number | null; distance: number | null }[][] = (await r.json()).sources_to_targets ?? [];
         keys.forEach((k, i) => {
@@ -207,7 +207,7 @@ export async function tripTime(from: { lat: number; lng: number }, to: { lat: nu
   if (mode === "transit") return odsayTrip(from, to);
   const costing = mode === "car" ? "auto" : mode === "motorcycle" ? "motorcycle" : "pedestrian";
   const body = { locations: [{ lat: from.lat, lon: from.lng }, { lat: to.lat, lon: to.lng }], costing, directions_type: "none" };
-  const r = await fetch(`${VALHALLA()}/route?json=${encodeURIComponent(JSON.stringify(body))}`, { headers: UA });
+  const r = await fetch(`${VALHALLA()}/route?json=${encodeURIComponent(JSON.stringify(body))}`, { headers: UA, signal: AbortSignal.timeout(15000) });
   if (!r.ok) return null;
   const j = await r.json();
   const s = j.trip?.summary;
@@ -228,7 +228,7 @@ export function odsayTrip(from: { lat: number; lng: number }, to: { lat: number;
 
 async function odsayFetch(from: { lat: number; lng: number }, to: { lat: number; lng: number }): Promise<Trip | null> {
   const url = `https://api.odsay.com/v1/api/searchPubTransPathT?SX=${from.lng}&SY=${from.lat}&EX=${to.lng}&EY=${to.lat}&apiKey=${encodeURIComponent(env("ODSAY_API_KEY"))}`;
-  const r = await fetch(url);
+  const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
   if (!r.ok) return null;
   const j = await r.json();
   const err = Array.isArray(j.error) ? j.error[0] : j.error;

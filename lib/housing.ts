@@ -53,7 +53,7 @@ async function fetchMonth(type: HousingType, which: "trade" | "rent", gu: Gu, ym
     // and an already-encoded key (contains %) is passed as is.
     const sk = key.includes("%") ? key : encodeURIComponent(key);
     const url = `https://apis.data.go.kr/1613000/${API[type][which]}?serviceKey=${sk}&LAWD_CD=${gu.code}&DEAL_YMD=${ym}&numOfRows=1000&pageNo=${page}`;
-    const r = await fetch(url);
+    const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
     const xml = await r.text();
     // Errors come back as resultCode (normal envelope) or returnReasonCode / returnAuthMsg (gateway envelope),
     // e.g. 20 = not approved yet, 22 = daily limit, 30 = key not registered. "000" is OK, "03" is no data.
