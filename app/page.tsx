@@ -31,6 +31,8 @@ type Home = {
   km?: Record<Mode, number | null>;
   /** True where `commute` is this home's own network time; false = band or estimate. */
   exact?: Record<Mode, boolean>;
+  /** Where the car time came from: Kakao Navi (current traffic) or OpenStreetMap (free-flow). */
+  src?: { car?: "kakao" | "osm" };
 };
 type Segment = { kind: "walk" | "subway" | "bus" | "road"; label: string; minutes?: number; color: string; path: [number, number][] };
 type Trip = { minutes: number; km?: number; detail?: string; source: string; segments?: Segment[] } | null;
@@ -80,8 +82,9 @@ function modeTime(h: Home, m: Mode, tr: Trips | "loading" | undefined, bands: nu
   // ODsay answers "walk" for trips under 700 m; the home's network walk time is the better number there.
   if (m === "transit" && t?.detail?.startsWith("Walk (under") && h.exact?.walk && h.commute.walk != null)
     return { text: `${h.commute.walk} min`, km: h.km?.walk ?? undefined, detail: "Walk (under 700 m)", how: "road network (walk)" };
-  if (t) return { text: `${t.minutes} min`, km: t.km, detail: t.detail, how: t.source === "odsay" ? "ODsay route" : "road network" };
-  if (h.exact?.[m] && h.commute[m] != null) return { text: `${h.commute[m]} min`, km: h.km?.[m] ?? undefined, how: "road network" };
+  if (t) return { text: `${t.minutes} min`, km: t.km, detail: t.detail, how: t.source === "odsay" ? "ODsay route" : t.source === "kakao" ? "Kakao Navi, traffic now" : "road network" };
+  if (h.exact?.[m] && h.commute[m] != null)
+    return { text: `${h.commute[m]} min`, km: h.km?.[m] ?? undefined, how: m === "car" && h.src?.car === "kakao" ? "Kakao Navi, traffic now" : "road network" };
   if (m === "transit" && tr === "loading") return { text: "…", how: "getting the ODsay route" };
   return { text: bandText(h.commute[m], bands, m), how: m === "transit" ? "estimate" : "time band" };
 }
@@ -474,7 +477,7 @@ export default function Page() {
       <div class="tabs">${tabs}</div>
       ${steps}
       ${work ? `<a class="kl" href="${kakaoLink(h, work, rt.mode)}" target="_blank" rel="noopener">Open in Kakao Map ↗</a>` : ""}
-      <div class="pf">Car, motorbike and walk: road network, free-flow (no live traffic).</div>`;
+      <div class="pf">Car: Kakao Navi with current traffic (same as Kakao Map). Motorbike and walk: OpenStreetMap roads. Transit: ODsay route.</div>`;
     el.querySelectorAll<HTMLButtonElement>("[data-m]").forEach((b) =>
       b.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -683,7 +686,7 @@ export default function Page() {
               {result.notes.map((n, i) => (
                 <p key={i}>{n}</p>
               ))}
-              <p>🚗 🛵 🚶 times are each home's road-network time (free-flow). 🚇 "~" is an estimate; click a home for its ODsay route.</p>
+              <p>🚗 Car times are Kakao Navi with current traffic. 🛵 🚶 are OpenStreetMap road times. 🚇 "~" is an estimate; click a home for its ODsay route.</p>
               <p>Zoom in on the map to see prices on the pins{deal === "monthly" ? " (deposit/rent)" : ""}.</p>
             </div>
             <div className="toolbar">

@@ -1,5 +1,5 @@
 import { MODES, bbox, distanceKm, pointInPolygons, type LngLat, type Mode } from "@/lib/geo";
-import { has, homesInBox, transitArea, transitEstimate, valhallaIsochrones, valhallaMatrix, type Area } from "@/lib/providers";
+import { has, homesInBox, kakaoCarMatrix, transitArea, transitEstimate, valhallaIsochrones, valhallaMatrix, type Area } from "@/lib/providers";
 import { HOUSING_TYPES, dealsFor, geocodeBuildings, groupBuildings, recentMonths, type Building, type HousingType } from "@/lib/housing";
 import { nearSeoul, nearestGu, type Gu } from "@/lib/seoul";
 
@@ -48,7 +48,9 @@ export async function POST(req: Request) {
     }
   }
   lap("area");
-  const transit = await transitArea(lat, lng, mode === "transit" ? minutes : 60, mode === "transit");
+  // No ODsay probe: it cost 24 of the free plan's ~30 calls a day for every new workplace. The transit area and the
+  // list times are an estimate; the real ODsay route loads when you click a home (1 call each).
+  const transit = await transitArea(lat, lng, mode === "transit" ? minutes : 60, false);
   if (mode === "transit") area = transit.area;
   if (!area || !area.polygons.length) return Response.json({ error: "Could not compute the reachable area.", notes }, { status: 502 });
   if (area.note) notes.push(area.note);
@@ -114,9 +116,17 @@ export async function POST(req: Request) {
   const work = { lat, lng };
   const roadModes = ["car", "motorcycle", "walk"] as const;
   lap("homes");
-  const net = Object.fromEntries(
-    await Promise.all(roadModes.map(async (m) => [m, await valhallaMatrix(homes, work, m).catch(() => homes.map(() => null))] as const)),
-  ) as Record<(typeof roadModes)[number], ({ minutes: number; km: number } | null)[]>;
+  const [net, kakaoCar] = await Promise.all([
+    Promise.all(roadModes.map(async (m) => [m, await valhallaMatrix(homes, work, m).catch(() => homes.map(() => null))] as const)).then(
+      (e) => Object.fromEntries(e) as Record<(typeof roadModes)[number], ({ minutes: number; km: number } | null)[]>,
+    ),
+    // Car: Kakao Navi with current traffic (same as Kakao Map) where it answers; OpenStreetMap otherwise.
+    kakaoCarMatrix(homes, work).catch(() => homes.map(() => null)),
+  ]);
+  const carByKakao = kakaoCar.filter(Boolean).length;
+  net.car = net.car.map((v, i) => kakaoCar[i] ?? v);
+  if (carByKakao && mode === "car") notes.splice(notes.indexOf(area.note ?? ""), area.note ? 1 : 0, "The outline is drawn from OpenStreetMap roads (no traffic); each home's car time is from Kakao Navi.");
+  if (carByKakao) notes.push(`Car times: Kakao Navi with current traffic for ${carByKakao} of ${homes.length} homes${carByKakao < homes.length ? " (farther than 10 km: OpenStreetMap, no traffic)" : ""}.`);
   const failed = roadModes.filter((m) => homes.length && net[m].every((x) => x === null));
   if (failed.length) notes.push(`Could not get road-network times for ${failed.join(", ")}; showing time bands instead.`);
   let list = homes.map((h, i) => {
@@ -134,7 +144,7 @@ export async function POST(req: Request) {
     commute.transit = exact.walk && commute.walk != null ? Math.min(est, commute.walk) : est;
     km.transit = null;
     exact.transit = false;
-    return { ...h, commute, km, exact };
+    return { ...h, commute, km, exact, src: { car: kakaoCar[i] ? "kakao" : "osm" } };
   });
   // Keep homes by their own commute time: network time for road modes (or, without one, inside the drawn area), and
   // the per-home estimate for transit.

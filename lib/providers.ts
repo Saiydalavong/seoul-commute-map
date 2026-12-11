@@ -190,6 +190,85 @@ const matrixCache = new Map<string, { minutes: number; km: number } | null>();
  * The public server allows 100 locations per request, so points go in batches of 99 plus the destination.
  * Results are cached per ~10 m home, ~10 m destination and mode. Null where no route was found or the request failed.
  */
+/**
+ * Kakao Mobility (Kakao Navi) car directions: the same times as Kakao Map, with current traffic. Same REST key as the
+ * Local API. Returns null when Kakao has no route or refuses.
+ */
+async function kakaoNavi(path: string, init?: RequestInit): Promise<any | null> {
+  const r = await fetch(`https://apis-navi.kakaomobility.com${path}`, {
+    ...init,
+    headers: { Authorization: `KakaoAK ${env("KAKAO_REST_API_KEY")}`, "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!r.ok) {
+    console.warn(`[kakao-navi] ${path}: HTTP ${r.status} ${(await r.text()).slice(0, 120)}`);
+    return null;
+  }
+  return r.json();
+}
+
+/** One car trip by Kakao Navi; with `shape`, the route line and its main roads. */
+export async function kakaoCarTrip(from: { lat: number; lng: number }, to: { lat: number; lng: number }, shape: boolean): Promise<Trip | null> {
+  const j = await kakaoNavi(`/v1/directions?origin=${from.lng},${from.lat}&destination=${to.lng},${to.lat}&priority=RECOMMEND&summary=${!shape}`);
+  const route = j?.routes?.[0];
+  if (!route || route.result_code !== 0) return null;
+  const s = route.summary;
+  const trip: Trip = { minutes: Math.max(1, Math.round(s.duration / 60)), km: s.distance / 1000, source: "kakao" };
+  if (shape) {
+    const path: LngLat[] = [];
+    const byLen = new Map<string, number>();
+    for (const sec of route.sections ?? [])
+      for (const road of sec.roads ?? []) {
+        const v: number[] = road.vertexes ?? [];
+        for (let i = 0; i + 1 < v.length; i += 2) path.push([v[i], v[i + 1]]);
+        if (road.name) byLen.set(road.name, (byLen.get(road.name) ?? 0) + (road.distance ?? 0));
+      }
+    const top = [...byLen].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n]) => n);
+    const order = [...byLen.keys()].filter((n) => top.includes(n));
+    trip.detail = order.length ? `via ${order.join(" → ")}` : undefined;
+    trip.segments = [{ kind: "road", label: trip.detail ?? "Kakao Navi route", minutes: trip.minutes, color: "#2f6fde", path }];
+  }
+  return trip;
+}
+
+const kakaoCarCache = new Map<string, { at: number; v: { minutes: number; km: number } | null }>();
+
+/**
+ * Car time from each home to the workplace by Kakao Navi (with current traffic), 30 homes per call (Kakao's
+ * "many origins, one destination" route). Kakao only routes from places within 10 km of the destination, so farther
+ * homes get null (the caller falls back to OpenStreetMap).
+ * Cached for 15 minutes, since traffic changes.
+ */
+export async function kakaoCarMatrix(points: { lat: number; lng: number }[], to: { lat: number; lng: number }): Promise<({ minutes: number; km: number } | null)[]> {
+  if (!has.kakao()) return points.map(() => null);
+  const key = (p: { lat: number; lng: number }) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}|${to.lat.toFixed(4)},${to.lng.toFixed(4)}`;
+  const fresh = (k: string) => {
+    const c = kakaoCarCache.get(k);
+    return c && Date.now() - c.at < 15 * 60_000;
+  };
+  const within = points.filter((p) => distanceKm(to.lat, to.lng, p.lat, p.lng) <= 9.8);
+  const todo = [...new Map(within.map((p) => [key(p), p])).entries()].filter(([k]) => !fresh(k));
+  const batches: [string, { lat: number; lng: number }][][] = [];
+  for (let i = 0; i < todo.length; i += 30) batches.push(todo.slice(i, i + 30));
+  await mapLimit(batches, 3, async (batch) => {
+    const body = {
+      destination: { x: to.lng, y: to.lat },
+      origins: batch.map(([, p], i) => ({ x: p.lng, y: p.lat, key: String(i) })),
+      radius: 10000,
+      priority: "TIME",
+    };
+    const j = await kakaoNavi("/v1/origins/directions", { method: "POST", body: JSON.stringify(body) }).catch(() => null);
+    if (!j) return;
+    for (const r of j.routes ?? []) {
+      const item = batch[Number(r.key)];
+      if (!item) continue;
+      const v = r.result_code === 0 && r.summary ? { minutes: Math.max(1, Math.round(r.summary.duration / 60)), km: r.summary.distance / 1000 } : null;
+      kakaoCarCache.set(item[0], { at: Date.now(), v });
+    }
+  });
+  return points.map((p) => (fresh(key(p)) ? kakaoCarCache.get(key(p))!.v : null));
+}
+
 export async function valhallaMatrix(
   points: { lat: number; lng: number }[],
   to: { lat: number; lng: number },
@@ -235,6 +314,10 @@ export async function tripTime(from: { lat: number; lng: number }, to: { lat: nu
     }
   }
   if (mode === "transit") return odsayTrip(from, to);
+  if (mode === "car" && has.kakao()) {
+    const k = await kakaoCarTrip(from, to, shape).catch(() => null);
+    if (k) return k;
+  }
   const costing = mode === "car" ? "auto" : mode === "motorcycle" ? "motorcycle" : "pedestrian";
   const body = { locations: [{ lat: from.lat, lon: from.lng }, { lat: to.lat, lon: to.lng }], costing, directions_type: shape ? "maneuvers" : "none", language: "ko-KR" };
   const r = await fetch(`${VALHALLA()}/route?json=${encodeURIComponent(JSON.stringify(body))}`, { headers: UA, signal: AbortSignal.timeout(15000) });
@@ -384,8 +467,8 @@ function transitCircle(lat: number, lng: number, minutes: number, odsayAvailable
     ring.push([p.lng, p.lat]);
   }
   const note = odsayAvailable
-    ? "Transit times in the list are rough estimates (about 18 km/h). Choose Transit to use real subway and bus times."
-    : "Rough circle. Add an ODsay key for real subway and bus times.";
+    ? "Transit: the area and the list times (~) are rough estimates (about 18 km/h door to door). Click a home for its real ODsay subway and bus route."
+    : "Transit: rough circle. Add an ODsay key for real subway and bus times.";
   return { area: { polygons: [[ring]], method: "estimate", note }, rays: null, kmh };
 }
 
