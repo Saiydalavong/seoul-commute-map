@@ -111,8 +111,6 @@ const TYPE_INFO: Record<HousingType, { label: string; color: string }> = {
   villa: { label: "Villa", color: "var(--villa)" },
   officetel: { label: "Officetel", color: "var(--officetel)" },
 };
-/** Area shades from the outer (longest) time band to the inner (shortest). */
-const BAND_COLORS = ["#03c75a", "#02a84b", "#02893d", "#016b2f"];
 const TYPE_HEX: Record<HousingType, string> = { apartment: "#2f6fde", villa: "#e07a1f", officetel: "#8a4fd6" };
 
 /** 만원 → "8억 2,500만" */
@@ -158,8 +156,9 @@ export default function Page() {
   const [selected, setSelected] = useState<string | null>(null);
   const [trips, setTrips] = useState<Record<string, Trips | "loading">>({});
   const [deal, setDeal] = useState<Deal>("all");
-  const [priceMin, setPriceMin] = useState("");
-  const [priceMax, setPriceMax] = useState("");
+  // Price range in 만원; null = no limit on that side (slider at its end).
+  const [priceMin, setPriceMin] = useState<number | null>(null);
+  const [priceMax, setPriceMax] = useState<number | null>(null);
   const [routeMode, setRouteMode] = useState<Mode>("transit");
   const [routes, setRoutes] = useState<Record<string, Trip | "loading">>({});
   const routeLines = useRef<any[]>([]);
@@ -251,13 +250,31 @@ export default function Page() {
     }
   }
 
+  /**
+   * Price slider scale for the chosen deal, from the homes found: lowest price up to the 95th percentile, so a few very
+   * expensive homes don't squeeze the slider; the top end means "and above". Steps: 5,000만 (0.5억), or 5만 a month.
+   */
+  const priceScale = useMemo(() => {
+    if (!result || deal === "all") return null;
+    const v = result.homes.map((h) => dealPrice(h, deal)).filter((x): x is number => x != null).sort((a, b) => a - b);
+    if (!v.length) return null;
+    const step = deal === "monthly" ? 5 : 5000;
+    const min = Math.floor(v[0] / step) * step;
+    const max = Math.max(min + step, Math.ceil(v[Math.floor((v.length - 1) * 0.95)] / step) * step);
+    return { min, max, step };
+  }, [result, deal]);
+  useEffect(() => {
+    setPriceMin(null);
+    setPriceMax(null);
+  }, [result, deal]);
+  const priceText = (v: number) => (deal === "monthly" ? `${Math.round(v).toLocaleString()}만` : won(v));
+
   // Homes that pass the deal type and price range (no prices with the OpenStreetMap fallback, so no filter there).
   const filtered = useMemo(() => {
     if (!result) return [];
     if (result.housingSource !== "molit") return result.homes;
-    const scale = deal === "monthly" ? 1 : 10000; // 억 → 만원
-    const lo = priceMin.trim() === "" ? -Infinity : Number(priceMin) * scale;
-    const hi = priceMax.trim() === "" ? Infinity : Number(priceMax) * scale;
+    const lo = priceMin ?? -Infinity;
+    const hi = priceMax ?? Infinity;
     return result.homes.filter((h) => {
       const p = dealPrice(h, deal);
       if (deal !== "all" && p == null) return false;
@@ -275,30 +292,17 @@ export default function Page() {
     areaLines.current = [];
     if (!result) return;
     const bounds = new maps.LatLngBounds();
-    // Time bands, drawn largest first: each nearer band adds a darker layer, so the shade shows the commute time.
-    // Transit has a single area (no bands).
-    const layers = result.areaBands?.length ? [...result.areaBands].reverse() : [{ minutes: result.minutes, polygons: result.area.polygons }];
-    layers.forEach((band, i) => {
-      const outer = i === 0;
-      for (const rings of band.polygons) {
-        const path = rings.map((ring) => ring.map(([x, y]) => {
-          const ll = new maps.LatLng(y, x);
-          if (outer) bounds.extend(ll);
-          return ll;
-        }));
-        areaLines.current.push(
-          new maps.Polygon({
-            map: map.current,
-            path,
-            fillColor: BAND_COLORS[Math.min(i, BAND_COLORS.length - 1)],
-            fillOpacity: outer ? 0.16 : 0.14,
-            strokeColor: BAND_COLORS[Math.min(i, BAND_COLORS.length - 1)],
-            strokeOpacity: outer ? 0.9 : 0.5,
-            strokeWeight: outer ? 2 : 1,
-          }),
-        );
-      }
-    });
+    // Only the outline of the reachable area, no fill, so the map and the prices stay easy to read.
+    for (const rings of result.area.polygons) {
+      const path = rings.map((ring) => ring.map(([x, y]) => {
+        const ll = new maps.LatLng(y, x);
+        bounds.extend(ll);
+        return ll;
+      }));
+      areaLines.current.push(
+        new maps.Polygon({ map: map.current, path, fillOpacity: 0, strokeColor: "#03a84e", strokeOpacity: 0.9, strokeWeight: 2, strokeStyle: "dash" }),
+      );
+    }
     if (result.area.polygons.length) map.current.setBounds(bounds, 30, 30, 30, 30);
   }, [result, mapReady]);
 
@@ -572,11 +576,7 @@ export default function Page() {
               <button
                 key={d}
                 className={`chip-btn ${deal === d ? "on" : ""}`}
-                onClick={() => {
-                  setDeal(d);
-                  setPriceMin("");
-                  setPriceMax("");
-                }}
+                onClick={() => setDeal(d)}
               >
                 {DEAL_INFO[d].label}
               </button>
@@ -584,13 +584,54 @@ export default function Page() {
           </div>
           {deal === "all" ? (
             <p className="sub">Choose Buy, Jeonse or Monthly to filter by price. These filters apply at once, no new search needed.</p>
+          ) : !priceScale ? (
+            <p className="sub">Find homes first; the price slider uses the prices found.</p>
           ) : (
-            <div className="row price">
-              <input type="number" min={0} step={deal === "monthly" ? 10 : 0.5} placeholder="min" value={priceMin} onChange={(e) => setPriceMin(e.target.value)} />
-              <span>–</span>
-              <input type="number" min={0} step={deal === "monthly" ? 10 : 0.5} placeholder="max" value={priceMax} onChange={(e) => setPriceMax(e.target.value)} />
-              <span>{DEAL_INFO[deal].unit}</span>
-            </div>
+            (() => {
+              const { min, max, step } = priceScale;
+              const lo = priceMin ?? min;
+              const hi = priceMax ?? max;
+              const pct = (v: number) => ((v - min) / (max - min)) * 100;
+              return (
+                <>
+                  <div className="dual">
+                    <div className="track" />
+                    <div className="fill" style={{ left: `${pct(lo)}%`, right: `${100 - pct(hi)}%` }} />
+                    <input
+                      type="range"
+                      aria-label="Lowest price"
+                      min={min}
+                      max={max}
+                      step={step}
+                      value={lo}
+                      onChange={(e) => {
+                        const v = Math.min(Number(e.target.value), hi - step);
+                        setPriceMin(v <= min ? null : v);
+                      }}
+                    />
+                    <input
+                      type="range"
+                      aria-label="Highest price"
+                      min={min}
+                      max={max}
+                      step={step}
+                      value={hi}
+                      onChange={(e) => {
+                        const v = Math.max(Number(e.target.value), lo + step);
+                        setPriceMax(v >= max ? null : v);
+                      }}
+                    />
+                  </div>
+                  <div className="row price">
+                    <b>
+                      {priceText(lo)} – {priceText(hi)}
+                      {priceMax == null ? "+" : ""}
+                    </b>
+                    <span>{deal === "monthly" ? "rent per month" : DEAL_INFO[deal].label.split(" ")[0] + " price"}</span>
+                  </div>
+                </>
+              );
+            })()
           )}
         </div>
 
@@ -703,16 +744,7 @@ export default function Page() {
       <main className="map">
         <div ref={mapEl} />
         {mapError && <div className="nomap">{mapError}</div>}
-        {result?.areaBands?.length ? (
-          <div className="legend">
-            {MODE_INFO[result.mode].icon} reach in
-            {result.areaBands.map((b, i) => (
-              <span key={b.minutes}>
-                <i style={{ background: BAND_COLORS[result.areaBands!.length - 1 - i], opacity: 0.35 + 0.15 * (result.areaBands!.length - 1 - i) }} />≤{b.minutes}′
-              </span>
-            ))}
-          </div>
-        ) : null}
+
       </main>
     </div>
   );
