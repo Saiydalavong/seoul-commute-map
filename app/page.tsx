@@ -114,7 +114,7 @@ const TYPE_INFO: Record<HousingType, { label: string; color: string }> = {
   villa: { label: "Villa", color: "var(--villa)" },
   officetel: { label: "Officetel", color: "var(--officetel)" },
 };
-const TYPE_HEX: Record<HousingType, string> = { apartment: "#2f6fde", villa: "#e07a1f", officetel: "#8a4fd6" };
+const TYPE_HEX: Record<HousingType, string> = { apartment: "#007AFF", villa: "#FF9500", officetel: "#AF52DE" };
 
 /** 만원 → "8억 2,500만" */
 function won(manwon?: number | null): string {
@@ -192,7 +192,7 @@ export default function Page() {
     if (!mapReady || !mapEl.current || map.current) return;
     const { maps } = window.kakao;
     map.current = new maps.Map(mapEl.current, { center: new maps.LatLng(37.5665, 126.978), level: 8 });
-    map.current.addControl(new maps.ZoomControl(), maps.ControlPosition.TOPRIGHT);
+    map.current.addControl(new maps.ZoomControl(), maps.ControlPosition.LEFT);
     // Click the map to set the workplace.
     maps.event.addListener(map.current, "click", (e: any) => {
       const lat = e.latLng.getLat(), lng = e.latLng.getLng();
@@ -305,7 +305,7 @@ export default function Page() {
         return ll;
       }));
       areaLines.current.push(
-        new maps.Polygon({ map: map.current, path, fillOpacity: 0, strokeColor: "#03a84e", strokeOpacity: 0.9, strokeWeight: 2, strokeStyle: "dash" }),
+        new maps.Polygon({ map: map.current, path, fillOpacity: 0, strokeColor: "#34C759", strokeOpacity: 0.9, strokeWeight: 2, strokeStyle: "dash" }),
       );
     }
     if (result.area.polygons.length) map.current.setBounds(bounds, 30, 30, 30, 30);
@@ -424,17 +424,19 @@ export default function Page() {
       o.setMap(map.current);
       routeLines.current.push(o);
     }
-    // Fit the whole route once per home and mode, leaving room above for the pop-up.
+    // Fit the whole route once per home and mode.
     const fk = `${h.key}|${m}`;
     if (fitted.current !== fk) {
       fitted.current = fk;
+      // Leave room for the details panel: on the right on wide screens, at the bottom on narrow ones.
+      const wide = (mapEl.current?.clientWidth ?? 1200) > 760;
       const hgt = mapEl.current?.clientHeight ?? 800;
-      const pad = Math.round(Math.min(420, hgt * 0.45));
-      map.current.setBounds(bounds, pad, 40, 30, 40);
+      if (wide) map.current.setBounds(bounds, 60, 420, 60, 60);
+      else map.current.setBounds(bounds, 40, 30, Math.round(hgt * 0.55), 30);
     }
   }, [selected, routeMode, routeFor, result, work, mapReady]);
 
-  // Pop-up on the map for the selected home.
+  // Mark the selected home on the map with a ring (the details are in the fixed panel, not on the map).
   useEffect(() => {
     popup.current?.setMap(null);
     popup.current = null;
@@ -442,55 +444,11 @@ export default function Page() {
     const h = result.homes.find((x) => x.key === selected);
     if (!h) return;
     const { maps } = window.kakao;
-    const tr = trips[h.key];
-    const el = document.createElement("div");
-    el.className = "popup";
-    const priceRows = [
-      h.sale && `<tr><td>💰 Sale</td><td><b>${won(h.sale.median)}</b></td><td>${won(h.sale.min)}–${won(h.sale.max)} · ${h.sale.count} deals</td></tr>`,
-      h.jeonse && `<tr><td>🔑 Jeonse</td><td><b>${won(h.jeonse.median)}</b></td><td>${h.jeonse.count} deals</td></tr>`,
-      h.monthly && `<tr><td>📅 Monthly</td><td><b>${won(h.monthly.medianDeposit)} / ${won(h.monthly.medianRent)}</b></td><td>deposit / rent · ${h.monthly.count} deals</td></tr>`,
-    ].filter(Boolean);
-    const rt = routeFor(h, routeMode);
-    const tabs = MODES.map((m) => `<button data-m="${m}" class="${m === routeMode ? "on" : ""}">${MODE_INFO[m].icon} ${MODE_INFO[m].label}</button>`).join("");
-    const KIND_ICON = { walk: "🚶", subway: "🚇", bus: "🚌", road: MODE_INFO[rt.mode].icon };
-    let steps: string;
-    if (rt.trip === "loading" || rt.trip === undefined) steps = `<p class="pf">Loading the route…</p>`;
-    else if (!rt.trip?.segments?.length)
-      steps = `<p class="pf">${routeMode === "transit" ? "No ODsay transit route here (the key may not accept this server, or today's 30 calls are used up)." : "No route found."}</p>`;
-    else
-      steps = `<ol class="steps"><li><span class="od od-O">O</span><b>${escapeHtml(h.name)}</b></li>${rt.trip.segments
-        .map((sg) => `<li><i style="background:${sg.color}"></i>${KIND_ICON[sg.kind]} ${escapeHtml(sg.label)}${sg.minutes != null ? ` · <b>${sg.minutes} min</b>` : ""}</li>`)
-        .join("")}<li><span class="od od-D">D</span><b>${escapeHtml(work?.name ?? "Workplace")}</b> · ${rt.trip.minutes} min${rt.trip.km != null ? `, ${rt.trip.km.toFixed(1)} km` : ""}</li></ol>`;
-    const timeRows = MODES.map((m) => {
-      const t = modeTime(h, m, tr, result.bands[m]);
-      const extra = [t.km != null ? `${t.km.toFixed(1)} km` : "", t.detail ?? ""].filter(Boolean).join(" · ");
-      return `<tr class="${m === result.mode ? "main" : ""}"><td>${MODE_INFO[m].icon} ${MODE_INFO[m].label}</td><td><b>${escapeHtml(t.text)}</b></td><td>${escapeHtml(extra)}<small>${escapeHtml(t.how)}</small></td></tr>`;
-    });
-    el.innerHTML = `
-      <button class="x" title="Close">×</button>
-      <div class="pt"><span class="badge" style="background:${TYPE_HEX[h.type]}">${TYPE_INFO[h.type].label}</span>${escapeHtml(h.name)}</div>
-      <div class="pm">${escapeHtml([`${h.gu} ${h.dong}`.trim(), h.medianAreaM2 ? `${h.medianAreaM2} m² (${(h.medianAreaM2 / 3.3058).toFixed(0)}평)` : "", h.buildYear ? `built ${h.buildYear}` : ""].filter(Boolean).join(" · "))}</div>
-      ${priceRows.length ? `<table>${priceRows.join("")}</table>` : ""}
-      <div class="ph">Commute to ${escapeHtml(work?.name ?? "workplace")}</div>
-      <table>${timeRows.join("")}</table>
-      <div class="ph">Route O → D</div>
-      <div class="tabs">${tabs}</div>
-      ${steps}
-      ${work ? `<a class="kl" href="${kakaoLink(h, work, rt.mode)}" target="_blank" rel="noopener">Open in Kakao Map ↗</a>` : ""}
-      <div class="pf">Car: Kakao Navi with current traffic (same as Kakao Map). Motorbike and walk: OpenStreetMap roads. Transit: ODsay route.</div>`;
-    el.querySelectorAll<HTMLButtonElement>("[data-m]").forEach((b) =>
-      b.addEventListener("click", (e) => {
-        e.stopPropagation();
-        setRouteMode(b.dataset.m as Mode);
-      }),
-    );
-    el.querySelector(".x")!.addEventListener("click", (e) => {
-      e.stopPropagation();
-      setSelected(null);
-    });
-    popup.current = new maps.CustomOverlay({ position: new maps.LatLng(h.lat, h.lng), content: el, xAnchor: 0.5, yAnchor: 1, zIndex: 2000, clickable: true });
+    popup.current = new maps.CustomOverlay({ position: new maps.LatLng(h.lat, h.lng), content: '<div class="sel-ring"></div>', xAnchor: 0.5, yAnchor: 0.5, zIndex: 1400 });
     popup.current.setMap(map.current);
-  }, [selected, trips, result, work, mapReady, routeMode, routeFor]);
+  }, [selected, result, mapReady]);
+
+  const selHome = result && selected ? result.homes.find((x) => x.key === selected) ?? null : null;
 
   const homes = useMemo(() => {
     if (!result) return [];
@@ -510,13 +468,13 @@ export default function Page() {
   return (
     <div className="app">
       <aside className="side">
-        <div>
-          <h1>🏠 Seoul Commute Home Finder</h1>
-          <p className="sub">Pick your workplace, how long you will travel and how. See the homes you can reach, their prices, and the commute by every mode.</p>
+        <div className="hero">
+          <h1>Seoul Commute</h1>
+          <p className="sub">Homes you can reach from work, with prices and travel time by every mode.</p>
         </div>
 
-        <div>
-          <label className="lbl">1. Workplace</label>
+        <div className="group">
+          <label className="lbl">Workplace</label>
           <form onSubmit={search}>
             <input type="text" placeholder="Search a place, e.g. 강남역, 판교 테크노밸리" value={query} onChange={(e) => setQuery(e.target.value)} />
           </form>
@@ -540,9 +498,9 @@ export default function Page() {
           {work && <div className="work">🏢 <b>{work.name}</b> · {work.address}</div>}
         </div>
 
-        <div>
-          <label className="lbl">2. How you commute</label>
-          <div className="modes">
+        <div className="group">
+          <label className="lbl">How you commute</label>
+          <div className="seg">
             {MODES.map((m) => (
               <button key={m} className={m === mode ? "on" : ""} onClick={() => setMode(m)}>
                 {MODE_INFO[m].icon} {MODE_INFO[m].label}
@@ -551,16 +509,16 @@ export default function Page() {
           </div>
         </div>
 
-        <div>
-          <label className="lbl">3. Max travel time</label>
+        <div className="group">
+          <label className="lbl">Max travel time</label>
           <div className="row">
             <input type="range" min={5} max={60} step={5} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} />
             <b>{minutes} min</b>
           </div>
         </div>
 
-        <div>
-          <label className="lbl">4. Housing type</label>
+        <div className="group">
+          <label className="lbl">Housing type</label>
           <div className="types">
             {(Object.keys(TYPE_INFO) as HousingType[]).map((t) => (
               <button
@@ -574,9 +532,9 @@ export default function Page() {
           </div>
         </div>
 
-        <div>
-          <label className="lbl">5. Deal type and price</label>
-          <div className="types">
+        <div className="group">
+          <label className="lbl">Deal type and price</label>
+          <div className="seg">
             {(Object.keys(DEAL_INFO) as Deal[]).map((d) => (
               <button
                 key={d}
@@ -650,7 +608,7 @@ export default function Page() {
         </div>
 
         <button className="go" disabled={!work || loading || !types.length} onClick={explore}>
-          {loading ? "Searching… (can take ~20 s)" : "Find homes"}
+          {loading ? "Searching…" : "Find Homes"}
         </button>
 
         {error && <div className="notes"><p>⚠️ {error}</p></div>}
@@ -758,9 +716,111 @@ export default function Page() {
       <main className="map">
         <div ref={mapEl} />
         {mapError && <div className="nomap">{mapError}</div>}
+        {selHome && result && <DetailSheet h={selHome} result={result} work={work} tr={trips[selHome.key]} routeMode={routeMode} setRouteMode={setRouteMode} route={routeFor(selHome, routeMode)} onClose={() => setSelected(null)} />}
 
       </main>
     </div>
+  );
+}
+
+/** The details of one home, in a panel fixed over the right side of the map (so the route stays visible). */
+function DetailSheet(p: {
+  h: Home;
+  result: Result;
+  work: Place | null;
+  tr: Trips | "loading" | undefined;
+  routeMode: Mode;
+  setRouteMode: (m: Mode) => void;
+  route: { mode: Mode; trip: Trip | "loading" | undefined };
+  onClose: () => void;
+}) {
+  const { h, result, work, tr, routeMode, route } = p;
+  const meta = [`${h.gu} ${h.dong}`.trim(), h.medianAreaM2 ? `${h.medianAreaM2} m² · ${(h.medianAreaM2 / 3.3058).toFixed(0)}평` : "", h.buildYear ? `Built ${h.buildYear}` : ""].filter(Boolean).join(" · ");
+  const KIND_ICON: Record<Segment["kind"], string> = { walk: "🚶", subway: "🚇", bus: "🚌", road: MODE_INFO[route.mode].icon };
+  const trip = route.trip;
+  return (
+    <aside className="sheet" aria-label="Home details">
+      <div className="sheet-head">
+        <div>
+          <span className="badge" style={{ background: TYPE_HEX[h.type] }}>{TYPE_INFO[h.type].label}</span>
+          <h2>{h.name}</h2>
+          <p className="sub">{meta}</p>
+        </div>
+        <button className="close" onClick={p.onClose} aria-label="Close">×</button>
+      </div>
+
+      {(h.sale || h.jeonse || h.monthly) && (
+        <section>
+          <h4>Prices</h4>
+          <div className="inset">
+            {h.sale && (
+              <div className="irow">
+                <span>Buy</span>
+                <span className="v"><b>{won(h.sale.median)}</b><small>{won(h.sale.min)} – {won(h.sale.max)} · {h.sale.count} deals</small></span>
+              </div>
+            )}
+            {h.jeonse && (
+              <div className="irow">
+                <span>Jeonse</span>
+                <span className="v"><b>{won(h.jeonse.median)}</b><small>{h.jeonse.count} deals</small></span>
+              </div>
+            )}
+            {h.monthly && (
+              <div className="irow">
+                <span>Monthly</span>
+                <span className="v"><b>{won(h.monthly.medianDeposit)} / {won(h.monthly.medianRent)}</b><small>deposit / rent · {h.monthly.count} deals</small></span>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      <section>
+        <h4>Commute to {work?.name ?? "workplace"}</h4>
+        <div className="inset">
+          {MODES.map((m) => {
+            const t = modeTime(h, m, tr, result.bands[m]);
+            const extra = [t.km != null ? `${t.km.toFixed(1)} km` : "", t.detail ?? ""].filter(Boolean).join(" · ");
+            return (
+              <button key={m} className={`irow ${m === routeMode ? "main" : ""}`} onClick={() => p.setRouteMode(m)}>
+                <span>{MODE_INFO[m].icon} {MODE_INFO[m].label}</span>
+                <span className="v"><b>{t.text}</b><small>{[extra, t.how].filter(Boolean).join(" · ")}</small></span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <section>
+        <h4>Route</h4>
+        <div className="seg small">
+          {MODES.map((m) => (
+            <button key={m} className={m === routeMode ? "on" : ""} onClick={() => p.setRouteMode(m)}>
+              {MODE_INFO[m].icon} {MODE_INFO[m].label}
+            </button>
+          ))}
+        </div>
+        {trip === "loading" || trip === undefined ? (
+          <p className="foot">Loading the route…</p>
+        ) : !trip?.segments?.length ? (
+          <p className="foot">{routeMode === "transit" ? "No ODsay transit route right now (today's free calls may be used up)." : "No route found."}</p>
+        ) : (
+          <ol className="steps">
+            <li><span className="od od-O">O</span><b>{h.name}</b></li>
+            {trip.segments.map((sg, i) => (
+              <li key={i}>
+                <i style={{ background: sg.color }} />
+                <span>{KIND_ICON[sg.kind]} {sg.label}</span>
+                {sg.minutes != null && <em>{sg.minutes} min</em>}
+              </li>
+            ))}
+            <li><span className="od od-D">D</span><b>{work?.name ?? "Workplace"}</b><em>{trip.minutes} min{trip.km != null ? ` · ${trip.km.toFixed(1)} km` : ""}</em></li>
+          </ol>
+        )}
+        {work && <a className="kl" href={kakaoLink(h, work, route.mode)} target="_blank" rel="noopener">Open in Kakao Map ↗</a>}
+      </section>
+      <p className="foot">Car: Kakao Navi with current traffic. Motorbike and walk: OpenStreetMap roads. Transit: ODsay.</p>
+    </aside>
   );
 }
 

@@ -226,7 +226,7 @@ export async function kakaoCarTrip(from: { lat: number; lng: number }, to: { lat
     const top = [...byLen].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n]) => n);
     const order = [...byLen.keys()].filter((n) => top.includes(n));
     trip.detail = order.length ? `via ${order.join(" → ")}` : undefined;
-    trip.segments = [{ kind: "road", label: trip.detail ?? "Kakao Navi route", minutes: trip.minutes, color: "#2f6fde", path }];
+    trip.segments = [{ kind: "road", label: trip.detail ?? "Kakao Navi route", minutes: trip.minutes, color: "#007AFF", path }];
   }
   return trip;
 }
@@ -334,7 +334,7 @@ export async function tripTime(from: { lat: number; lng: number }, to: { lat: nu
     const top = [...byLen].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n]) => n);
     const order = [...byLen.keys()].filter((n) => top.includes(n));
     trip.detail = order.length ? `via ${order.join(" → ")}` : undefined;
-    trip.segments = [{ kind: mode === "walk" ? "walk" : "road", label: trip.detail ?? "Road route", minutes: trip.minutes, color: mode === "walk" ? "#555" : "#2f6fde", path: decodePolyline6(leg.shape) }];
+    trip.segments = [{ kind: mode === "walk" ? "walk" : "road", label: trip.detail ?? "Road route", minutes: trip.minutes, color: mode === "walk" ? "#8E8E93" : "#007AFF", path: decodePolyline6(leg.shape) }];
   }
   return trip;
 }
@@ -411,7 +411,7 @@ function odsaySegments(sub: any[], from: { lat: number; lng: number }, to: { lat
     if (s.trafficType === WALK) {
       const next = i + 1 < sub.length ? startOf(sub[i + 1]) : ([to.lng, to.lat] as LngLat);
       if (!s.distance && !s.sectionTime) return;
-      out.push({ kind: "walk", label: `Walk ${s.distance ?? "?"} m`, minutes: s.sectionTime, color: "#666", path: next ? [prev, next] : [prev] });
+      out.push({ kind: "walk", label: `Walk ${s.distance ?? "?"} m`, minutes: s.sectionTime, color: "#8E8E93", path: next ? [prev, next] : [prev] });
       if (next) prev = next;
       return;
     }
@@ -520,7 +520,8 @@ async function transitProbe(lat: number, lng: number, minutes: number): Promise<
 /** Estimated transit minutes from the workplace to a point, from the probe rays (or the rough speed). */
 export function transitEstimate(origin: { lat: number; lng: number }, p: { lat: number; lng: number }, t: TransitResult): number {
   const d = distanceKm(origin.lat, origin.lng, p.lat, p.lng);
-  if (!t.rays) return Math.max(1, Math.round((d / t.kmh) * 60));
+  // Rough estimate: time to reach a stop and wait, plus the distance at the door-to-door speed.
+  if (!t.rays) return Math.max(1, Math.round(ACCESS_MIN + (d / t.kmh) * 60));
   const brg = bearingDeg(origin.lat, origin.lng, p.lat, p.lng);
   const minsOn = (ray: TransitRay) => {
     const s = ray.samples;
