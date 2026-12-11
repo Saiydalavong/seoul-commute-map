@@ -89,6 +89,7 @@ type Result = {
   mode: Mode;
   minutes: number;
   area: { polygons: [number, number][][][]; note?: string };
+  areaBands?: { minutes: number; polygons: [number, number][][][] }[];
   districts: string[];
   months: string[];
   housingSource: "molit" | "osm";
@@ -110,6 +111,8 @@ const TYPE_INFO: Record<HousingType, { label: string; color: string }> = {
   villa: { label: "Villa", color: "var(--villa)" },
   officetel: { label: "Officetel", color: "var(--officetel)" },
 };
+/** Area shades from the outer (longest) time band to the inner (shortest). */
+const BAND_COLORS = ["#03c75a", "#02a84b", "#02893d", "#016b2f"];
 const TYPE_HEX: Record<HousingType, string> = { apartment: "#2f6fde", villa: "#e07a1f", officetel: "#8a4fd6" };
 
 /** 만원 → "8억 2,500만" */
@@ -272,16 +275,30 @@ export default function Page() {
     areaLines.current = [];
     if (!result) return;
     const bounds = new maps.LatLngBounds();
-    for (const rings of result.area.polygons) {
-      const path = rings.map((ring) => ring.map(([x, y]) => {
-        const ll = new maps.LatLng(y, x);
-        bounds.extend(ll);
-        return ll;
-      }));
-      areaLines.current.push(
-        new maps.Polygon({ map: map.current, path, fillColor: "#03c75a", fillOpacity: 0.12, strokeColor: "#03c75a", strokeOpacity: 0.9, strokeWeight: 2 }),
-      );
-    }
+    // Time bands, drawn largest first: each nearer band adds a darker layer, so the shade shows the commute time.
+    // Transit has a single area (no bands).
+    const layers = result.areaBands?.length ? [...result.areaBands].reverse() : [{ minutes: result.minutes, polygons: result.area.polygons }];
+    layers.forEach((band, i) => {
+      const outer = i === 0;
+      for (const rings of band.polygons) {
+        const path = rings.map((ring) => ring.map(([x, y]) => {
+          const ll = new maps.LatLng(y, x);
+          if (outer) bounds.extend(ll);
+          return ll;
+        }));
+        areaLines.current.push(
+          new maps.Polygon({
+            map: map.current,
+            path,
+            fillColor: BAND_COLORS[Math.min(i, BAND_COLORS.length - 1)],
+            fillOpacity: outer ? 0.16 : 0.14,
+            strokeColor: BAND_COLORS[Math.min(i, BAND_COLORS.length - 1)],
+            strokeOpacity: outer ? 0.9 : 0.5,
+            strokeWeight: outer ? 2 : 1,
+          }),
+        );
+      }
+    });
     if (result.area.polygons.length) map.current.setBounds(bounds, 30, 30, 30, 30);
   }, [result, mapReady]);
 
@@ -686,6 +703,16 @@ export default function Page() {
       <main className="map">
         <div ref={mapEl} />
         {mapError && <div className="nomap">{mapError}</div>}
+        {result?.areaBands?.length ? (
+          <div className="legend">
+            {MODE_INFO[result.mode].icon} reach in
+            {result.areaBands.map((b, i) => (
+              <span key={b.minutes}>
+                <i style={{ background: BAND_COLORS[result.areaBands!.length - 1 - i], opacity: 0.35 + 0.15 * (result.areaBands!.length - 1 - i) }} />≤{b.minutes}′
+              </span>
+            ))}
+          </div>
+        ) : null}
       </main>
     </div>
   );

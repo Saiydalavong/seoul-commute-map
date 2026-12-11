@@ -132,7 +132,7 @@ export type Area = { polygons: LngLat[][][]; method: string; note?: string };
 export async function valhallaIsochrones(lat: number, lng: number, mode: Mode, times: number[]): Promise<{ minutes: number; area: Area }[]> {
   const costing = mode === "car" ? "auto" : mode === "motorcycle" ? "motorcycle" : "pedestrian";
   const sorted = [...new Set(times.map((t) => Math.max(1, Math.round(t))))].sort((a, b) => a - b).slice(-4);
-  const body = { locations: [{ lat, lon: lng }], costing, contours: sorted.map((time) => ({ time })), polygons: true, denoise: 0.3, generalize: 50 };
+  const body = { locations: [{ lat, lon: lng }], costing, contours: sorted.map((time) => ({ time })), polygons: true, denoise: 0.6, generalize: 120 };
   const r = await fetch(`${VALHALLA()}/isochrone?json=${encodeURIComponent(JSON.stringify(body))}`, { headers: UA, signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new Error(`Valhalla isochrone failed (${r.status})`);
   const j = await r.json();

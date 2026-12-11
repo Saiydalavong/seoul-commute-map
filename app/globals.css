@@ -89,3 +89,8 @@ select { padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); }
 .popup .steps .od { width: 18px; height: 18px; font-size: 10px; flex: none; }
 .popup .steps i { display: inline-block; width: 5px; align-self: stretch; min-height: 14px; border-radius: 3px; margin: 0 6px 0 6px; flex: none; }
 .popup .kl { display: inline-block; margin: 2px 0 4px; color: #2f6fde; font-weight: 600; text-decoration: none; }
+
+/* Time-band legend over the map. */
+.map > .legend { position: absolute; inset: auto; left: 10px; top: 10px; z-index: 5; background: #fff; border-radius: 8px; box-shadow: 0 2px 8px #0003; padding: 5px 9px; font-size: 12px; display: flex; gap: 8px; align-items: center; }
+.legend span { display: inline-flex; align-items: center; gap: 3px; }
+.legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }

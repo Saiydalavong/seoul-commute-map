@@ -152,6 +152,8 @@ export async function POST(req: Request) {
     mode,
     minutes,
     area,
+    // Nested areas, one per time band (smallest first), for shading the map like a heat map of commute time.
+    areaBands: bands[mode] ? bands[mode]!.times.map((t, i) => ({ minutes: t, polygons: bands[mode]!.polys[i] })) : undefined,
     districts: guList.map((g) => g.ko),
     months,
     housingSource,
