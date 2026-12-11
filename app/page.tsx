@@ -32,8 +32,47 @@ type Home = {
   /** True where `commute` is this home's own network time; false = band or estimate. */
   exact?: Record<Mode, boolean>;
 };
-type Trip = { minutes: number; km?: number; detail?: string; source: string } | null;
+type Segment = { kind: "walk" | "subway" | "bus" | "road"; label: string; minutes?: number; color: string; path: [number, number][] };
+type Trip = { minutes: number; km?: number; detail?: string; source: string; segments?: Segment[] } | null;
 type Trips = Partial<Record<Mode, Trip>>;
+type Deal = "all" | "sale" | "jeonse" | "monthly";
+
+const DEAL_INFO: Record<Deal, { label: string; unit: string }> = {
+  all: { label: "All", unit: "" },
+  sale: { label: "Buy 매매", unit: "억" },
+  jeonse: { label: "Jeonse 전세", unit: "억" },
+  monthly: { label: "Monthly 월세", unit: "만원 / month" },
+};
+
+/** The price (만원) used to filter, sort and label a home for one deal type. Monthly = rent per month. */
+function dealPrice(h: Home, d: Deal): number | null {
+  if (d === "sale") return h.sale?.median ?? null;
+  if (d === "jeonse") return h.jeonse?.median ?? null;
+  if (d === "monthly") return h.monthly?.medianRent ?? null;
+  return h.sale?.median ?? h.jeonse?.median ?? h.monthly?.medianDeposit ?? null;
+}
+
+/** 만원 → "8.2억" or "8,500만" for the small map labels. */
+function shortWon(m: number): string {
+  return m >= 10000 ? `${(m / 10000).toFixed(m >= 100000 ? 0 : 1)}억` : `${Math.round(m).toLocaleString()}만`;
+}
+
+function pinLabel(h: Home, d: Deal): string {
+  const mo = h.monthly && `${shortWon(h.monthly.medianDeposit)}/${Math.round(h.monthly.medianRent)}`;
+  if (d === "sale") return h.sale ? shortWon(h.sale.median) : "";
+  if (d === "jeonse") return h.jeonse ? shortWon(h.jeonse.median) : "";
+  if (d === "monthly") return mo || "";
+  if (h.sale) return shortWon(h.sale.median);
+  if (h.jeonse) return `전 ${shortWon(h.jeonse.median)}`;
+  return mo ? `월 ${mo}` : "";
+}
+
+/** Kakao Map directions link (opens in a new tab). */
+function kakaoLink(h: Home, w: Place, m: Mode) {
+  const by = m === "transit" ? "traffic" : m === "walk" ? "walk" : "car";
+  const p = (n: string, lat: number, lng: number) => `${encodeURIComponent(n.replace(/[,/]/g, " "))},${lat},${lng}`;
+  return `https://map.kakao.com/link/by/${by}/${p(h.name, h.lat, h.lng)}/${p(w.name, w.lat, w.lng)}`;
+}
 
 /** Best time we have for one home and mode: a fetched trip, the home's network time, or the band / estimate. */
 function modeTime(h: Home, m: Mode, tr: Trips | "loading" | undefined, bands: number[] | undefined) {
@@ -115,6 +154,13 @@ export default function Page() {
   const [sort, setSort] = useState<"commute" | "priceLow" | "priceHigh" | "deals">("commute");
   const [selected, setSelected] = useState<string | null>(null);
   const [trips, setTrips] = useState<Record<string, Trips | "loading">>({});
+  const [deal, setDeal] = useState<Deal>("all");
+  const [priceMin, setPriceMin] = useState("");
+  const [priceMax, setPriceMax] = useState("");
+  const [routeMode, setRouteMode] = useState<Mode>("transit");
+  const [routes, setRoutes] = useState<Record<string, Trip | "loading">>({});
+  const routeLines = useRef<any[]>([]);
+  const fitted = useRef("");
   const popup = useRef<any>(null);
   const pickRef = useRef<(h: Home) => void>(() => {});
 
@@ -147,6 +193,13 @@ export default function Page() {
       const lat = e.latLng.getLat(), lng = e.latLng.getLng();
       setWork({ name: "Dropped pin", address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lng });
     });
+    // Price labels show when zoomed in (level 7 or closer); further out the pins are dots.
+    const zoom = () => mapEl.current?.parentElement?.classList.toggle("near", map.current.getLevel() <= 7);
+    maps.event.addListener(map.current, "zoom_changed", zoom);
+    zoom();
+    // Kakao does not notice when its box changes size (window or panel resize); tell it, or tiles draw in only part of it.
+    const ro = new ResizeObserver(() => map.current?.relayout());
+    ro.observe(mapEl.current);
   }, [mapReady]);
 
   // Workplace marker.
@@ -195,13 +248,28 @@ export default function Page() {
     }
   }
 
-  // Draw the area and the homes.
+  // Homes that pass the deal type and price range (no prices with the OpenStreetMap fallback, so no filter there).
+  const filtered = useMemo(() => {
+    if (!result) return [];
+    if (result.housingSource !== "molit") return result.homes;
+    const scale = deal === "monthly" ? 1 : 10000; // 억 → 만원
+    const lo = priceMin.trim() === "" ? -Infinity : Number(priceMin) * scale;
+    const hi = priceMax.trim() === "" ? Infinity : Number(priceMax) * scale;
+    return result.homes.filter((h) => {
+      const p = dealPrice(h, deal);
+      if (deal !== "all" && p == null) return false;
+      if (deal === "all" || (lo === -Infinity && hi === Infinity)) return true;
+      return p! >= lo && p! <= hi;
+    });
+  }, [result, deal, priceMin, priceMax]);
+
+  // Draw the reachable area (and fit the map to it) when a new search comes back.
+  const areaLines = useRef<any[]>([]);
   useEffect(() => {
     if (!map.current) return;
     const { maps } = window.kakao;
-    overlays.current.forEach((o) => o.setMap(null));
-    overlays.current = [];
-    homeMarkers.current.clear();
+    areaLines.current.forEach((o) => o.setMap(null));
+    areaLines.current = [];
     if (!result) return;
     const bounds = new maps.LatLngBounds();
     for (const rings of result.area.polygons) {
@@ -210,28 +278,43 @@ export default function Page() {
         bounds.extend(ll);
         return ll;
       }));
-      overlays.current.push(
+      areaLines.current.push(
         new maps.Polygon({ map: map.current, path, fillColor: "#03c75a", fillOpacity: 0.12, strokeColor: "#03c75a", strokeOpacity: 0.9, strokeWeight: 2 }),
       );
     }
-    for (const h of result.homes) {
+    if (result.area.polygons.length) map.current.setBounds(bounds, 30, 30, 30, 30);
+  }, [result, mapReady]);
+
+  // Home pins: a dot in the housing-type colour, with the price label when zoomed in.
+  useEffect(() => {
+    if (!map.current) return;
+    const { maps } = window.kakao;
+    overlays.current.forEach((o) => o.setMap(null));
+    overlays.current = [];
+    homeMarkers.current.clear();
+    if (!result) return;
+    for (const h of filtered) {
       const el = document.createElement("div");
       el.className = "pin";
       el.style.background = TYPE_HEX[h.type];
       el.title = h.name;
+      const label = pinLabel(h, deal);
+      if (label) {
+        el.classList.add("lab");
+        el.innerHTML = `<span>${escapeHtml(label)}</span>`;
+      }
       el.addEventListener("click", () => pickRef.current(h));
       const m = new maps.CustomOverlay({ position: new maps.LatLng(h.lat, h.lng), content: el, xAnchor: 0, yAnchor: 0, clickable: true });
       m.setMap(map.current);
       homeMarkers.current.set(h.key, m);
       overlays.current.push(m);
     }
-    if (result.area.polygons.length) map.current.setBounds(bounds, 30, 30, 30, 30);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [result, mapReady]);
+  }, [filtered, deal, mapReady]);
 
   const pick = useCallback(
     async (h: Home) => {
       setSelected(h.key);
+      setRouteMode(result?.mode ?? "transit");
       document.getElementById(`home-${cssId(h.key)}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       if (map.current) map.current.panTo(new window.kakao.maps.LatLng(h.lat, h.lng));
       if (!work || trips[h.key]) return;
@@ -247,9 +330,83 @@ export default function Page() {
         setTrips((t) => ({ ...t, [h.key]: {} }));
       }
     },
-    [work, trips],
+    [work, trips, result],
   );
   pickRef.current = pick;
+
+  /**
+   * The route to draw for a home: the transit trip comes with the click (ODsay legs); car, motorbike and walk routes
+   * are fetched with shape=1 when their tab is chosen. Under 700 m ODsay only says "walk", so the walk route is used.
+   */
+  const routeFor = useCallback(
+    (h: Home, m: Mode): { mode: Mode; trip: Trip | "loading" | undefined } => {
+      if (m === "transit") {
+        const tr = trips[h.key];
+        if (tr === "loading" || tr === undefined) return { mode: m, trip: tr };
+        const t = tr.transit ?? null;
+        if (t && !t.segments?.length && t.detail?.startsWith("Walk")) return { mode: "walk", trip: routes[`${h.key}|walk`] };
+        return { mode: m, trip: t };
+      }
+      return { mode: m, trip: routes[`${h.key}|${m}`] };
+    },
+    [trips, routes],
+  );
+
+  // Fetch the road route (line + main roads) for the chosen tab.
+  useEffect(() => {
+    if (!selected || !work || !result) return;
+    const h = result.homes.find((x) => x.key === selected);
+    if (!h) return;
+    const { mode: m, trip } = routeFor(h, routeMode);
+    if (m === "transit" || trip !== undefined) return;
+    const k = `${h.key}|${m}`;
+    setRoutes((r) => ({ ...r, [k]: "loading" }));
+    fetch(`/api/commute?home=${h.lat},${h.lng}&work=${work.lat},${work.lng}&modes=${m}&shape=1`)
+      .then((r) => r.json())
+      .then((j) => setRoutes((r) => ({ ...r, [k]: j.trips?.[m] ?? null })))
+      .catch(() => setRoutes((r) => ({ ...r, [k]: null })));
+  }, [selected, routeMode, routeFor, work, result]);
+
+  // Draw the route on the map: O = home (origin), D = workplace (destination).
+  useEffect(() => {
+    routeLines.current.forEach((o) => o.setMap(null));
+    routeLines.current = [];
+    if (!map.current || !result || !selected || !work) return;
+    const h = result.homes.find((x) => x.key === selected);
+    if (!h) return;
+    const { mode: m, trip } = routeFor(h, routeMode);
+    if (!trip || trip === "loading" || !trip.segments?.length) return;
+    const { maps } = window.kakao;
+    const bounds = new maps.LatLngBounds();
+    for (const sg of trip.segments) {
+      if (sg.path.length < 2) continue;
+      const path = sg.path.map(([x, y]) => {
+        const ll = new maps.LatLng(y, x);
+        bounds.extend(ll);
+        return ll;
+      });
+      const walk = sg.kind === "walk";
+      routeLines.current.push(new maps.Polyline({ map: map.current, path, strokeWeight: walk ? 5 : 9, strokeColor: "#ffffff", strokeOpacity: 0.9 }));
+      routeLines.current.push(
+        new maps.Polyline({ map: map.current, path, strokeWeight: walk ? 3 : 5, strokeColor: sg.color, strokeOpacity: 0.95, strokeStyle: walk ? "shortdash" : "solid" }),
+      );
+    }
+    for (const [lab, lat, lng] of [["O", h.lat, h.lng], ["D", work.lat, work.lng]] as const) {
+      const ll = new maps.LatLng(lat, lng);
+      bounds.extend(ll);
+      const o = new maps.CustomOverlay({ position: ll, content: `<div class="od od-${lab}">${lab}</div>`, xAnchor: 0.5, yAnchor: 0.5, zIndex: 1500 });
+      o.setMap(map.current);
+      routeLines.current.push(o);
+    }
+    // Fit the whole route once per home and mode, leaving room above for the pop-up.
+    const fk = `${h.key}|${m}`;
+    if (fitted.current !== fk) {
+      fitted.current = fk;
+      const hgt = mapEl.current?.clientHeight ?? 800;
+      const pad = Math.round(Math.min(420, hgt * 0.45));
+      map.current.setBounds(bounds, pad, 40, 30, 40);
+    }
+  }, [selected, routeMode, routeFor, result, work, mapReady]);
 
   // Pop-up on the map for the selected home.
   useEffect(() => {
@@ -267,6 +424,17 @@ export default function Page() {
       h.jeonse && `<tr><td>🔑 Jeonse</td><td><b>${won(h.jeonse.median)}</b></td><td>${h.jeonse.count} deals</td></tr>`,
       h.monthly && `<tr><td>📅 Monthly</td><td><b>${won(h.monthly.medianDeposit)} / ${won(h.monthly.medianRent)}</b></td><td>deposit / rent · ${h.monthly.count} deals</td></tr>`,
     ].filter(Boolean);
+    const rt = routeFor(h, routeMode);
+    const tabs = MODES.map((m) => `<button data-m="${m}" class="${m === routeMode ? "on" : ""}">${MODE_INFO[m].icon} ${MODE_INFO[m].label}</button>`).join("");
+    const KIND_ICON = { walk: "🚶", subway: "🚇", bus: "🚌", road: MODE_INFO[rt.mode].icon };
+    let steps: string;
+    if (rt.trip === "loading" || rt.trip === undefined) steps = `<p class="pf">Loading the route…</p>`;
+    else if (!rt.trip?.segments?.length)
+      steps = `<p class="pf">${routeMode === "transit" ? "No ODsay transit route here (the key may not accept this server, or today's 30 calls are used up)." : "No route found."}</p>`;
+    else
+      steps = `<ol class="steps"><li><span class="od od-O">O</span><b>${escapeHtml(h.name)}</b></li>${rt.trip.segments
+        .map((sg) => `<li><i style="background:${sg.color}"></i>${KIND_ICON[sg.kind]} ${escapeHtml(sg.label)}${sg.minutes != null ? ` · <b>${sg.minutes} min</b>` : ""}</li>`)
+        .join("")}<li><span class="od od-D">D</span><b>${escapeHtml(work?.name ?? "Workplace")}</b> · ${rt.trip.minutes} min${rt.trip.km != null ? `, ${rt.trip.km.toFixed(1)} km` : ""}</li></ol>`;
     const timeRows = MODES.map((m) => {
       const t = modeTime(h, m, tr, result.bands[m]);
       const extra = [t.km != null ? `${t.km.toFixed(1)} km` : "", t.detail ?? ""].filter(Boolean).join(" · ");
@@ -279,29 +447,39 @@ export default function Page() {
       ${priceRows.length ? `<table>${priceRows.join("")}</table>` : ""}
       <div class="ph">Commute to ${escapeHtml(work?.name ?? "workplace")}</div>
       <table>${timeRows.join("")}</table>
+      <div class="ph">Route O → D</div>
+      <div class="tabs">${tabs}</div>
+      ${steps}
+      ${work ? `<a class="kl" href="${kakaoLink(h, work, rt.mode)}" target="_blank" rel="noopener">Open in Kakao Map ↗</a>` : ""}
       <div class="pf">Car, motorbike and walk: road network, free-flow (no live traffic).</div>`;
+    el.querySelectorAll<HTMLButtonElement>("[data-m]").forEach((b) =>
+      b.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setRouteMode(b.dataset.m as Mode);
+      }),
+    );
     el.querySelector(".x")!.addEventListener("click", (e) => {
       e.stopPropagation();
       setSelected(null);
     });
     popup.current = new maps.CustomOverlay({ position: new maps.LatLng(h.lat, h.lng), content: el, xAnchor: 0.5, yAnchor: 1, zIndex: 2000, clickable: true });
     popup.current.setMap(map.current);
-  }, [selected, trips, result, work, mapReady]);
+  }, [selected, trips, result, work, mapReady, routeMode, routeFor]);
 
   const homes = useMemo(() => {
     if (!result) return [];
-    const price = (h: Home) => h.sale?.median ?? h.jeonse?.median ?? h.monthly?.medianDeposit ?? Infinity;
+    const price = (h: Home) => dealPrice(h, deal) ?? Infinity;
     const t = (h: Home) => h.commute[result.mode] ?? 999;
-    const list = [...result.homes];
+    const list = [...filtered];
     if (sort === "commute") list.sort((a, b) => t(a) - t(b));
     if (sort === "priceLow") list.sort((a, b) => price(a) - price(b));
     if (sort === "priceHigh") list.sort((a, b) => (price(b) === Infinity ? -1 : price(b)) - (price(a) === Infinity ? -1 : price(a)));
     if (sort === "deals") list.sort((a, b) => b.deals - a.deals);
     return list;
-  }, [result, sort]);
+  }, [result, filtered, deal, sort]);
 
   const [shown, setShown] = useState(100);
-  useEffect(() => setShown(100), [result, sort]);
+  useEffect(() => setShown(100), [result, sort, deal, priceMin, priceMax]);
 
   return (
     <div className="app">
@@ -370,6 +548,35 @@ export default function Page() {
           </div>
         </div>
 
+        <div>
+          <label className="lbl">5. Deal type and price</label>
+          <div className="types">
+            {(Object.keys(DEAL_INFO) as Deal[]).map((d) => (
+              <button
+                key={d}
+                className={`chip-btn ${deal === d ? "on" : ""}`}
+                onClick={() => {
+                  setDeal(d);
+                  setPriceMin("");
+                  setPriceMax("");
+                }}
+              >
+                {DEAL_INFO[d].label}
+              </button>
+            ))}
+          </div>
+          {deal === "all" ? (
+            <p className="sub">Choose Buy, Jeonse or Monthly to filter by price. These filters apply at once, no new search needed.</p>
+          ) : (
+            <div className="row price">
+              <input type="number" min={0} step={deal === "monthly" ? 10 : 0.5} placeholder="min" value={priceMin} onChange={(e) => setPriceMin(e.target.value)} />
+              <span>–</span>
+              <input type="number" min={0} step={deal === "monthly" ? 10 : 0.5} placeholder="max" value={priceMax} onChange={(e) => setPriceMax(e.target.value)} />
+              <span>{DEAL_INFO[deal].unit}</span>
+            </div>
+          )}
+        </div>
+
         <button className="go" disabled={!work || loading || !types.length} onClick={explore}>
           {loading ? "Searching… (can take ~20 s)" : "Find homes"}
         </button>
@@ -408,9 +615,12 @@ export default function Page() {
                 <p key={i}>{n}</p>
               ))}
               <p>🚗 🛵 🚶 times are each home's road-network time (free-flow). 🚇 "~" is an estimate; click a home for its ODsay route.</p>
+              <p>Zoom in on the map to see prices on the pins{deal === "monthly" ? " (deposit/rent)" : ""}.</p>
             </div>
             <div className="toolbar">
-              <span>{homes.length.toLocaleString()} homes</span>
+              <span>
+                {homes.length.toLocaleString()} homes{homes.length !== result.homes.length ? ` of ${result.homes.length.toLocaleString()}` : ""}
+              </span>
               <select value={sort} onChange={(e) => setSort(e.target.value as any)}>
                 <option value="commute">Shortest commute</option>
                 <option value="priceLow">Lowest price</option>

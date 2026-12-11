@@ -12,6 +12,8 @@ export async function GET(req: Request) {
   const modes = asked.length ? asked : MODES;
   const home = { lat: hLat, lng: hLng };
   const work = { lat: wLat, lng: wLng };
-  const entries = await Promise.all(modes.map(async (m) => [m, await tripTime(home, work, m).catch(() => null)] as const));
+  // shape=1 adds the route line and steps (Valhalla maneuvers; ODsay always has its legs).
+  const shape = sp.get("shape") === "1";
+  const entries = await Promise.all(modes.map(async (m) => [m, await tripTime(home, work, m, shape).catch(() => null)] as const));
   return Response.json({ trips: Object.fromEntries(entries) });
 }

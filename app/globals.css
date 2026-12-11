@@ -69,3 +69,23 @@ select { padding: 4px 6px; border-radius: 6px; border: 1px solid var(--line); }
 .popup td small { display: block; font-size: 10px; }
 .popup tr.main td { background: #e9f9f0; }
 .popup .pf { color: var(--muted); font-size: 10px; margin-top: 6px; }
+
+/* Price labels on pins: dots when zoomed out, labels when zoomed in (.map.near). */
+.pin span { display: none; }
+.map.near .pin.lab { width: auto; height: auto; border-radius: 10px; padding: 1px 6px; }
+.map.near .pin.lab span { display: inline; color: #fff; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.row.price input { width: 80px; }
+.row.price span { color: var(--muted); font-size: 12px; }
+
+/* Route: O (home) and D (workplace) markers, mode tabs and steps in the pop-up. */
+.od { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; align-items: center; justify-content: center; color: #fff; font-weight: 800; font-size: 12px; border: 2px solid #fff; box-shadow: 0 0 3px #0008; }
+.od-O { background: #e5484d; }
+.od-D { background: #111; }
+.popup .tabs { display: flex; gap: 4px; margin: 4px 0 6px; }
+.popup .tabs button { flex: 1; border: 1px solid #d5dbe3; background: #fff; border-radius: 6px; padding: 3px 2px; font-size: 11px; cursor: pointer; }
+.popup .tabs button.on { background: #1d232b; border-color: #1d232b; color: #fff; }
+.popup .steps { list-style: none; padding: 0; margin: 2px 0 4px; }
+.popup .steps li { padding: 2px 0; display: flex; align-items: center; gap: 6px; }
+.popup .steps .od { width: 18px; height: 18px; font-size: 10px; flex: none; }
+.popup .steps i { display: inline-block; width: 5px; align-self: stretch; min-height: 14px; border-radius: 3px; margin: 0 6px 0 6px; flex: none; }
+.popup .kl { display: inline-block; margin: 2px 0 4px; color: #2f6fde; font-weight: 600; text-decoration: none; }

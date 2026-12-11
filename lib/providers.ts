@@ -151,7 +151,37 @@ export async function valhallaIsochrones(lat: number, lng: number, mode: Mode, t
   }));
 }
 
-export type Trip = { minutes: number; km?: number; detail?: string; source: string };
+/** One leg of a route, for drawing on the map and listing as a step. `path` is [lng, lat] points. */
+export type Segment = { kind: "walk" | "subway" | "bus" | "road"; label: string; minutes?: number; color: string; path: LngLat[] };
+export type Trip = { minutes: number; km?: number; detail?: string; source: string; segments?: Segment[] };
+
+/** Decode a Valhalla polyline6 shape into [lng, lat] points. */
+export function decodePolyline6(s: string): LngLat[] {
+  const out: LngLat[] = [];
+  let i = 0, lat = 0, lng = 0;
+  const next = () => {
+    let r = 0, sh = 0, b: number;
+    do {
+      b = s.charCodeAt(i++) - 63;
+      r |= (b & 0x1f) << sh;
+      sh += 5;
+    } while (b >= 0x20);
+    return r & 1 ? ~(r >> 1) : r >> 1;
+  };
+  while (i < s.length) {
+    lat += next();
+    lng += next();
+    out.push([lng / 1e6, lat / 1e6]);
+  }
+  return out;
+}
+
+// Seoul metro line colours by ODsay subwayCode; bus colours by ODsay bus type.
+const LINE_COLOR: Record<number, string> = {
+  1: "#0052A4", 2: "#00A84D", 3: "#EF7C1C", 4: "#00A5DE", 5: "#996CAC", 6: "#CD7C2F", 7: "#747F00", 8: "#E6186C", 9: "#BDB092",
+  100: "#F5A200", 101: "#0090D2", 104: "#77C4A3", 107: "#6789CA", 108: "#0C8E72", 109: "#D4003B", 110: "#FDA600", 113: "#B7C452", 116: "#F5A200",
+};
+const BUS_COLOR: Record<number, string> = { 11: "#0068B7", 12: "#53B332", 13: "#F2B70A", 14: "#E60012", 15: "#E60012", 4: "#E60012" };
 
 const matrixCache = new Map<string, { minutes: number; km: number } | null>();
 
@@ -194,8 +224,8 @@ export async function valhallaMatrix(
 }
 
 /** One trip time. Transit uses ODsay; car uses NCP Directions 5 (with traffic) if configured; otherwise Valhalla. */
-export async function tripTime(from: { lat: number; lng: number }, to: { lat: number; lng: number }, mode: Mode): Promise<Trip | null> {
-  if (mode === "car" && has.ncp()) {
+export async function tripTime(from: { lat: number; lng: number }, to: { lat: number; lng: number }, mode: Mode, shape = false): Promise<Trip | null> {
+  if (mode === "car" && has.ncp() && !shape) {
     const url = `https://maps.apigw.ntruss.com/map-direction/v1/driving?start=${from.lng},${from.lat}&goal=${to.lng},${to.lat}&option=traoptimal`;
     const r = await fetch(url, { headers: { "x-ncp-apigw-api-key-id": env("NCP_MAP_KEY_ID"), "x-ncp-apigw-api-key": env("NCP_MAP_KEY") } });
     if (r.ok) {
@@ -206,12 +236,24 @@ export async function tripTime(from: { lat: number; lng: number }, to: { lat: nu
   }
   if (mode === "transit") return odsayTrip(from, to);
   const costing = mode === "car" ? "auto" : mode === "motorcycle" ? "motorcycle" : "pedestrian";
-  const body = { locations: [{ lat: from.lat, lon: from.lng }, { lat: to.lat, lon: to.lng }], costing, directions_type: "none" };
+  const body = { locations: [{ lat: from.lat, lon: from.lng }, { lat: to.lat, lon: to.lng }], costing, directions_type: shape ? "maneuvers" : "none", language: "ko-KR" };
   const r = await fetch(`${VALHALLA()}/route?json=${encodeURIComponent(JSON.stringify(body))}`, { headers: UA, signal: AbortSignal.timeout(15000) });
   if (!r.ok) return null;
   const j = await r.json();
   const s = j.trip?.summary;
-  return s ? { minutes: Math.round(s.time / 60), km: s.length, source: "valhalla" } : null;
+  if (!s) return null;
+  const trip: Trip = { minutes: Math.max(1, Math.round(s.time / 60)), km: s.length, source: "valhalla" };
+  const leg = j.trip?.legs?.[0];
+  if (shape && leg?.shape) {
+    // Name the roads that carry most of the trip, in the order you meet them.
+    const byLen = new Map<string, number>();
+    for (const m of leg.maneuvers ?? []) for (const n of (m.street_names ?? []).slice(0, 1)) byLen.set(n, (byLen.get(n) ?? 0) + (m.length ?? 0));
+    const top = [...byLen].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n]) => n);
+    const order = [...byLen.keys()].filter((n) => top.includes(n));
+    trip.detail = order.length ? `via ${order.join(" → ")}` : undefined;
+    trip.segments = [{ kind: mode === "walk" ? "walk" : "road", label: trip.detail ?? "Road route", minutes: trip.minutes, color: mode === "walk" ? "#555" : "#2f6fde", path: decodePolyline6(leg.shape) }];
+  }
+  return trip;
 }
 
 const SUBWAY = 1, BUS = 2, WALK = 3;
@@ -252,7 +294,36 @@ async function odsayFetch(from: { lat: number; lng: number }, to: { lat: number;
     km: best.info.totalDistance / 1000,
     detail: `${legs.join(" → ") || "Walk"} · ₩${best.info.payment ?? "?"}`,
     source: "odsay",
+    segments: odsaySegments(best.subPath ?? [], from, to),
   };
+}
+
+/** ODsay legs as map segments: stations give the transit lines; walks join the previous stop to the next one. */
+function odsaySegments(sub: any[], from: { lat: number; lng: number }, to: { lat: number; lng: number }): Segment[] {
+  const pt = (x: any, y: any): LngLat | null => (Number.isFinite(Number(x)) && Number.isFinite(Number(y)) && x != null ? [Number(x), Number(y)] : null);
+  const startOf = (s: any): LngLat | null => pt(s?.startX, s?.startY) ?? pt(s?.passStopList?.stations?.[0]?.x, s?.passStopList?.stations?.[0]?.y);
+  const out: Segment[] = [];
+  let prev: LngLat = [from.lng, from.lat];
+  sub.forEach((s, i) => {
+    if (s.trafficType === WALK) {
+      const next = i + 1 < sub.length ? startOf(sub[i + 1]) : ([to.lng, to.lat] as LngLat);
+      if (!s.distance && !s.sectionTime) return;
+      out.push({ kind: "walk", label: `Walk ${s.distance ?? "?"} m`, minutes: s.sectionTime, color: "#666", path: next ? [prev, next] : [prev] });
+      if (next) prev = next;
+      return;
+    }
+    const lane = s.lane?.[0] ?? {};
+    const st = (s.passStopList?.stations ?? []).map((x: any) => pt(x.x, x.y)).filter(Boolean) as LngLat[];
+    const path = st.length ? st : ([startOf(s), pt(s.endX, s.endY)].filter(Boolean) as LngLat[]);
+    const stops = s.stationCount ? ` (${s.stationCount} stops)` : "";
+    const where = s.startName && s.endName ? ` · ${s.startName} → ${s.endName}` : "";
+    if (s.trafficType === SUBWAY)
+      out.push({ kind: "subway", label: `${lane.name ?? "Subway"}${where}${stops}`, minutes: s.sectionTime, color: LINE_COLOR[lane.subwayCode] ?? "#555", path });
+    else
+      out.push({ kind: "bus", label: `Bus ${lane.busNo ?? ""}${where}${stops}`, minutes: s.sectionTime, color: BUS_COLOR[lane.type] ?? "#33A23D", path });
+    if (path.length) prev = path[path.length - 1];
+  });
+  return out;
 }
 
 export type TransitRay = { bearing: number; samples: { km: number; min: number }[] };
