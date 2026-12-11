@@ -1,0 +1,79 @@
+// Offline smoke test: mocks every outside API and runs the explore + commute routes end to end.
+// Run: npx tsx scripts/smoke.test.mts
+import assert from "node:assert/strict";
+
+process.env.NCP_MAP_KEY_ID = "id";
+process.env.NCP_MAP_KEY = "key";
+process.env.ODSAY_API_KEY = "odsay";
+process.env.DATA_GO_KR_KEY = "abc";
+
+const W = { lat: 37.4979, lng: 127.0276 }; // Gangnam station
+const square = (km: number) => {
+  const d = km / 111;
+  return [[[W.lng - d, W.lat - d], [W.lng + d, W.lat - d], [W.lng + d, W.lat + d], [W.lng - d, W.lat + d], [W.lng - d, W.lat - d]]];
+};
+const calls: Record<string, number> = {};
+const xml = (items: string[]) => `<response><body><items>${items.map((i) => `<item>${i}</item>`).join("")}</items><totalCount>${items.length}</totalCount></body></response>`;
+
+globalThis.fetch = (async (input: any) => {
+  const url = String(input);
+  const host = new URL(url).host;
+  calls[host] = (calls[host] ?? 0) + 1;
+  if (url.includes("/isochrone")) {
+    const body = JSON.parse(decodeURIComponent(url.split("json=")[1]));
+    return Response.json({ features: body.contours.map((c: any) => ({ properties: { contour: c.time }, geometry: { type: "Polygon", coordinates: square(c.time / 4) } })) });
+  }
+  if (url.includes("/route")) return Response.json({ trip: { summary: { time: 900, length: 5.2 } } });
+  if (host === "api.odsay.com") {
+    const u = new URL(url);
+    const d = Math.hypot(Number(u.searchParams.get("EX")) - Number(u.searchParams.get("SX")), Number(u.searchParams.get("EY")) - Number(u.searchParams.get("SY"))) * 111;
+    return Response.json({ result: { path: [{ info: { totalTime: Math.round(5 + d * 2.5), totalDistance: d * 1000, payment: 1500 }, subPath: [{ trafficType: 1, lane: [{ name: "수도권 2호선" }] }] }] } });
+  }
+  if (url.includes("map-direction")) return Response.json({ route: { traoptimal: [{ summary: { duration: 1_200_000, distance: 6000 } }] } });
+  if (url.includes("map-geocode")) {
+    const q = decodeURIComponent(new URL(url).searchParams.get("query")!);
+    const off = q.includes("역삼동") ? 0.01 : q.includes("먼동") ? 0.5 : -0.01; // 먼동 is far outside the area
+    return Response.json({ addresses: [{ x: String(W.lng + off), y: String(W.lat + off) }] });
+  }
+  if (host === "apis.data.go.kr") {
+    if (!url.includes("LAWD_CD=11680")) return new Response(xml([]));
+    if (url.includes("AptTrade"))
+      return new Response(xml([
+        "<aptNm>래미안</aptNm><umdNm>역삼동</umdNm><jibun>123</jibun><excluUseAr>84.9</excluUseAr><dealAmount>250,000</dealAmount><buildYear>2015</buildYear>",
+        "<aptNm>래미안</aptNm><umdNm>역삼동</umdNm><jibun>123</jibun><excluUseAr>59.9</excluUseAr><dealAmount>190,000</dealAmount><buildYear>2015</buildYear>",
+        "<aptNm>취소</aptNm><umdNm>역삼동</umdNm><jibun>9</jibun><excluUseAr>59</excluUseAr><dealAmount>1</dealAmount><cdealType>O</cdealType>",
+        "<aptNm>먼아파트</aptNm><umdNm>먼동</umdNm><jibun>1</jibun><excluUseAr>84</excluUseAr><dealAmount>90,000</dealAmount>",
+      ]));
+    if (url.includes("RHRent"))
+      return new Response(xml(["<mhouseNm>해피빌</mhouseNm><umdNm>서초동</umdNm><jibun>45-6</jibun><excluUseAr>30</excluUseAr><deposit>1,000</deposit><monthlyRent>70</monthlyRent>"]));
+    return new Response(xml([]));
+  }
+  throw new Error("unexpected fetch " + url);
+}) as typeof fetch;
+
+const { POST } = await import("../app/api/explore/route.ts");
+const { GET } = await import("../app/api/commute/route.ts");
+
+const res = await POST(new Request("http://x/api/explore", { method: "POST", body: JSON.stringify({ ...W, mode: "transit", minutes: 30 }) }));
+const j: any = await res.json();
+assert.equal(res.status, 200, JSON.stringify(j));
+assert.ok(j.area.polygons[0][0].length === 9, "transit ring has 8 points + closing point");
+assert.deepEqual(j.homes.map((h: any) => h.name).sort(), ["래미안", "해피빌"], "far-away and cancelled deals are filtered out");
+const rae = j.homes.find((h: any) => h.name === "래미안");
+assert.equal(rae.type, "apartment");
+assert.equal(rae.sale.count, 4); // 2 deals x 2 months (the mock repeats each month)
+assert.equal(rae.sale.median, 220000);
+const villa = j.homes.find((h: any) => h.name === "해피빌");
+assert.equal(villa.type, "villa");
+assert.equal(villa.monthly.medianRent, 70);
+for (const m of ["car", "motorcycle", "walk", "transit"]) assert.ok(rae.commute[m] !== undefined, `commute for ${m}`);
+assert.ok(rae.commute.transit > 0);
+assert.equal(j.summary.find((s: any) => s.type === "apartment").buildings, 1);
+console.log("explore ok:", { districts: j.districts.length, homes: j.homes.length, commute: rae.commute, notes: j.notes, calls });
+
+const c: any = await (await GET(new Request(`http://x/api/commute?home=${rae.lat},${rae.lng}&work=${W.lat},${W.lng}`))).json();
+assert.equal(c.trips.car.source, "naver-directions");
+assert.equal(c.trips.car.minutes, 20);
+assert.equal(c.trips.transit.source, "odsay");
+assert.equal(c.trips.walk.source, "valhalla");
+console.log("commute ok:", c.trips);

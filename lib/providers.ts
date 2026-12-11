@@ -1,0 +1,272 @@
+// Server-side calls to Naver, ODsay and the open-source services. Keys stay on the server.
+import { destination, distanceKm, type LngLat, type Mode } from "./geo";
+
+const env = (k: string) => process.env[k]?.trim() || "";
+const VALHALLA = () => env("VALHALLA_URL") || "https://valhalla1.openstreetmap.de";
+const OVERPASS = () => env("OVERPASS_URL") || "https://overpass-api.de/api/interpreter";
+const UA = { "User-Agent": "seoul-commute-map/0.1" };
+
+export const has = {
+  naverSearch: () => !!(env("NAVER_SEARCH_CLIENT_ID") && env("NAVER_SEARCH_CLIENT_SECRET")),
+  ncp: () => !!(env("NCP_MAP_KEY_ID") && env("NCP_MAP_KEY")),
+  odsay: () => !!env("ODSAY_API_KEY"),
+};
+
+export type Place = { name: string; address: string; lat: number; lng: number; source: string };
+
+const stripTags = (s: string) => s.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&");
+
+/** Naver Local Search (places), then NCP Geocoding (addresses). Falls back to Photon when no Naver keys. */
+export async function searchPlaces(q: string): Promise<Place[]> {
+  const out: Place[] = [];
+  if (has.naverSearch()) {
+    const r = await fetch(`https://openapi.naver.com/v1/search/local.json?display=5&query=${encodeURIComponent(q)}`, {
+      headers: { "X-Naver-Client-Id": env("NAVER_SEARCH_CLIENT_ID"), "X-Naver-Client-Secret": env("NAVER_SEARCH_CLIENT_SECRET") },
+    });
+    if (r.ok) {
+      const j = await r.json();
+      for (const it of j.items ?? []) {
+        // mapx/mapy are WGS84 degrees x 10^7
+        const lng = Number(it.mapx) / 1e7;
+        const lat = Number(it.mapy) / 1e7;
+        if (lat && lng) out.push({ name: stripTags(it.title), address: it.roadAddress || it.address, lat, lng, source: "naver-local" });
+      }
+    }
+  }
+  if (has.ncp()) {
+    const r = await fetch(`https://maps.apigw.ntruss.com/map-geocode/v2/geocode?query=${encodeURIComponent(q)}`, {
+      headers: { "x-ncp-apigw-api-key-id": env("NCP_MAP_KEY_ID"), "x-ncp-apigw-api-key": env("NCP_MAP_KEY") },
+    });
+    if (r.ok) {
+      const j = await r.json();
+      for (const a of j.addresses ?? [])
+        out.push({ name: a.roadAddress || a.jibunAddress, address: a.jibunAddress, lat: Number(a.y), lng: Number(a.x), source: "ncp-geocode" });
+    }
+  }
+  if (!out.length) {
+    // Free fallback so the app works before Naver keys are added.
+    const r = await fetch(
+      `https://photon.komoot.io/api/?limit=5&lat=37.5665&lon=126.978&bbox=126.5,37.2,127.5,37.9&q=${encodeURIComponent(q)}`,
+      { headers: UA },
+    );
+    if (r.ok) {
+      const j = await r.json();
+      for (const f of j.features ?? []) {
+        const p = f.properties;
+        out.push({
+          name: p.name || p.street || q,
+          address: [p.district, p.city, p.street, p.housenumber].filter(Boolean).join(" "),
+          lng: f.geometry.coordinates[0],
+          lat: f.geometry.coordinates[1],
+          source: "photon",
+        });
+      }
+    }
+  }
+  return out;
+}
+
+export type Area = { polygons: LngLat[][][]; method: string; note?: string };
+
+/**
+ * Reachable areas from Valhalla (car, motorcycle, walk), one per contour time (up to 4).
+ * Returned largest-last, so the last one is the full area.
+ */
+export async function valhallaIsochrones(lat: number, lng: number, mode: Mode, times: number[]): Promise<{ minutes: number; area: Area }[]> {
+  const costing = mode === "car" ? "auto" : mode === "motorcycle" ? "motorcycle" : "pedestrian";
+  const sorted = [...new Set(times.map((t) => Math.max(1, Math.round(t))))].sort((a, b) => a - b).slice(-4);
+  const body = { locations: [{ lat, lon: lng }], costing, contours: sorted.map((time) => ({ time })), polygons: true, denoise: 0.3, generalize: 50 };
+  const r = await fetch(`${VALHALLA()}/isochrone?json=${encodeURIComponent(JSON.stringify(body))}`, { headers: UA });
+  if (!r.ok) throw new Error(`Valhalla isochrone failed (${r.status})`);
+  const j = await r.json();
+  const byTime = new Map<number, LngLat[][][]>();
+  for (const f of j.features ?? []) {
+    const t = Math.round(f.properties?.contour ?? sorted[sorted.length - 1]);
+    const g = f.geometry;
+    const list = byTime.get(t) ?? [];
+    if (g.type === "Polygon") list.push(g.coordinates);
+    else if (g.type === "MultiPolygon") list.push(...g.coordinates);
+    byTime.set(t, list);
+  }
+  return sorted.map((minutes) => ({
+    minutes,
+    area: { polygons: byTime.get(minutes) ?? [], method: "valhalla", note: "Free-flow estimate from OpenStreetMap roads (no live traffic)." },
+  }));
+}
+
+export type Trip = { minutes: number; km?: number; detail?: string; source: string };
+
+/** One trip time. Car uses Naver Directions 5 (with traffic); transit uses ODsay; others use Valhalla. */
+export async function tripTime(from: { lat: number; lng: number }, to: { lat: number; lng: number }, mode: Mode): Promise<Trip | null> {
+  if (mode === "car" && has.ncp()) {
+    const url = `https://maps.apigw.ntruss.com/map-direction/v1/driving?start=${from.lng},${from.lat}&goal=${to.lng},${to.lat}&option=traoptimal`;
+    const r = await fetch(url, { headers: { "x-ncp-apigw-api-key-id": env("NCP_MAP_KEY_ID"), "x-ncp-apigw-api-key": env("NCP_MAP_KEY") } });
+    if (r.ok) {
+      const j = await r.json();
+      const s = j.route?.traoptimal?.[0]?.summary;
+      if (s) return { minutes: Math.round(s.duration / 60000), km: s.distance / 1000, source: "naver-directions" };
+    }
+  }
+  if (mode === "transit") return odsayTrip(from, to);
+  const costing = mode === "car" ? "auto" : mode === "motorcycle" ? "motorcycle" : "pedestrian";
+  const body = { locations: [{ lat: from.lat, lon: from.lng }, { lat: to.lat, lon: to.lng }], costing, directions_type: "none" };
+  const r = await fetch(`${VALHALLA()}/route?json=${encodeURIComponent(JSON.stringify(body))}`, { headers: UA });
+  if (!r.ok) return null;
+  const j = await r.json();
+  const s = j.trip?.summary;
+  return s ? { minutes: Math.round(s.time / 60), km: s.length, source: "valhalla" } : null;
+}
+
+const SUBWAY = 1, BUS = 2, WALK = 3;
+
+export async function odsayTrip(from: { lat: number; lng: number }, to: { lat: number; lng: number }): Promise<Trip | null> {
+  if (!has.odsay()) return null;
+  const url = `https://api.odsay.com/v1/api/searchPubTransPathT?SX=${from.lng}&SY=${from.lat}&EX=${to.lng}&EY=${to.lat}&apiKey=${encodeURIComponent(env("ODSAY_API_KEY"))}`;
+  const r = await fetch(url);
+  if (!r.ok) return null;
+  const j = await r.json();
+  const err = Array.isArray(j.error) ? j.error[0] : j.error;
+  if (err) {
+    // code -98: start and end are within 700 m. Walking is the answer there.
+    if (String(err.code) === "-98") return { minutes: Math.ceil(700 / 70), detail: "Walk (under 700 m)", source: "odsay" };
+    return null;
+  }
+  const paths = j.result?.path ?? [];
+  if (!paths.length) return null;
+  const best = paths.reduce((a: any, b: any) => (b.info.totalTime < a.info.totalTime ? b : a));
+  const legs = (best.subPath ?? [])
+    .filter((s: any) => s.trafficType !== WALK)
+    .map((s: any) =>
+      s.trafficType === SUBWAY ? `🚇 ${s.lane?.[0]?.name ?? "Subway"}` : s.trafficType === BUS ? `🚌 ${s.lane?.[0]?.busNo ?? "Bus"}` : "",
+    )
+    .filter(Boolean);
+  return {
+    minutes: best.info.totalTime,
+    km: best.info.totalDistance / 1000,
+    detail: `${legs.join(" → ") || "Walk"} · ₩${best.info.payment ?? "?"}`,
+    source: "odsay",
+  };
+}
+
+export type TransitRay = { bearing: number; samples: { km: number; min: number }[] };
+export type TransitResult = { area: Area; rays: TransitRay[] | null; kmh: number };
+
+/**
+ * Transit reachable area. Naver has no transit isochrone, so we probe ODsay along 8 directions
+ * at 3 distances each (24 calls, cached), find how far you get in time on each ray, and join the points.
+ * Without an ODsay key we fall back to a rough circle (about 18 km/h door to door).
+ */
+export async function transitArea(lat: number, lng: number, minutes: number): Promise<TransitResult> {
+  const kmh = 18;
+  if (!has.odsay()) {
+    const radius = (kmh * minutes) / 60;
+    const ring: LngLat[] = [];
+    for (let b = 0; b <= 360; b += 10) {
+      const p = destination(lat, lng, b, radius);
+      ring.push([p.lng, p.lat]);
+    }
+    return { area: { polygons: [[ring]], method: "estimate", note: "Rough circle. Add an ODsay key for real subway and bus times." }, rays: null, kmh };
+  }
+  const bearings = [0, 45, 90, 135, 180, 225, 270, 315];
+  const maxKm = Math.min(minutes * 0.42, 28);
+  const jobs = bearings.flatMap((b) => [1 / 3, 2 / 3, 1].map((f) => ({ b, km: maxKm * f })));
+  const results = await mapLimit(jobs, 6, async (job) => {
+    const p = destination(lat, lng, job.b, job.km);
+    const t = await odsayTrip({ lat, lng }, p).catch(() => null);
+    return { ...job, min: t?.minutes ?? null };
+  });
+  const rays: TransitRay[] = bearings.map((b) => ({
+    bearing: b,
+    samples: [{ km: 0, min: 0 }, ...results.filter((r) => r.b === b && r.min !== null).map((r) => ({ km: r.km, min: r.min! }))].sort(
+      (x, y) => x.km - y.km,
+    ),
+  }));
+  const ring: LngLat[] = rays.map((ray) => {
+    let reach = 0;
+    const s = ray.samples;
+    for (let i = 1; i < s.length; i++) {
+      if (s[i].min <= minutes) reach = s[i].km;
+      else {
+        reach = s[i - 1].km + ((s[i].km - s[i - 1].km) * Math.max(minutes - s[i - 1].min, 0)) / Math.max(s[i].min - s[i - 1].min, 1);
+        break;
+      }
+    }
+    const p = destination(lat, lng, ray.bearing, Math.max(reach, 0.5));
+    return [p.lng, p.lat];
+  });
+  ring.push(ring[0]);
+  return { area: { polygons: [[ring]], method: "odsay-probe", note: "Approximate: built from ODsay trip times in 8 directions." }, rays, kmh };
+}
+
+/** Estimated transit minutes from the workplace to a point, from the probe rays (or the rough speed). */
+export function transitEstimate(origin: { lat: number; lng: number }, p: { lat: number; lng: number }, t: TransitResult): number {
+  const d = distanceKm(origin.lat, origin.lng, p.lat, p.lng);
+  if (!t.rays) return Math.round((d / t.kmh) * 60);
+  const brg = bearingDeg(origin.lat, origin.lng, p.lat, p.lng);
+  const minsOn = (ray: TransitRay) => {
+    const s = ray.samples;
+    for (let i = 1; i < s.length; i++)
+      if (d <= s[i].km) return s[i - 1].min + ((s[i].min - s[i - 1].min) * (d - s[i - 1].km)) / Math.max(s[i].km - s[i - 1].km, 0.01);
+    const last = s[s.length - 1];
+    return last.km > 0 ? (last.min / last.km) * d : (d / t.kmh) * 60;
+  };
+  const i = Math.floor(brg / 45) % 8;
+  const j = (i + 1) % 8;
+  const w = (brg - i * 45) / 45;
+  return Math.round(minsOn(t.rays[i]) * (1 - w) + minsOn(t.rays[j]) * w);
+}
+
+function bearingDeg(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const r = Math.PI / 180;
+  const y = Math.sin((lng2 - lng1) * r) * Math.cos(lat2 * r);
+  const x = Math.cos(lat1 * r) * Math.sin(lat2 * r) - Math.sin(lat1 * r) * Math.cos(lat2 * r) * Math.cos((lng2 - lng1) * r);
+  return ((Math.atan2(y, x) / r) + 360) % 360;
+}
+
+async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let i = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (i < items.length) {
+        const k = i++;
+        out[k] = await fn(items[k]);
+      }
+    }),
+  );
+  return out;
+}
+
+export type Home = { id: string; name: string; lat: number; lng: number; kind: string };
+
+/** Named apartment complexes and residential areas from OpenStreetMap inside a bounding box. */
+export async function homesInBox(b: { s: number; w: number; n: number; e: number }): Promise<Home[]> {
+  const box = `${b.s},${b.w},${b.n},${b.e}`;
+  const q = `[out:json][timeout:40];
+(
+  way["landuse"="residential"]["name"](${box});
+  relation["landuse"="residential"]["name"](${box});
+  way["building"="apartments"]["name"](${box});
+);
+out center tags 4000;`;
+  const r = await fetch(OVERPASS(), {
+    method: "POST",
+    headers: { ...UA, "Content-Type": "application/x-www-form-urlencoded" },
+    body: "data=" + encodeURIComponent(q),
+  });
+  if (!r.ok) throw new Error(`Overpass failed (${r.status})`);
+  const j = await r.json();
+  const seen = new Set<string>();
+  const homes: Home[] = [];
+  for (const el of j.elements ?? []) {
+    const name: string = el.tags?.["name:ko"] || el.tags?.name;
+    const c = el.center ?? (el.lat ? { lat: el.lat, lon: el.lon } : null);
+    if (!name || !c) continue;
+    if (/^\d+\s*동$/.test(name.trim())) continue; // single building numbers like "101동"
+    const key = name.replace(/\s*\d+\s*동$/, "").trim();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    homes.push({ id: `${el.type}/${el.id}`, name: key, lat: c.lat, lng: c.lon, kind: el.tags?.building === "apartments" ? "apartment" : "residential" });
+  }
+  return homes;
+}
