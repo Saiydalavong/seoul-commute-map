@@ -53,8 +53,15 @@ async function fetchMonth(type: HousingType, which: "trade" | "rent", gu: Gu, ym
     const sk = key.includes("%") ? key : encodeURIComponent(key);
     const url = `https://apis.data.go.kr/1613000/${API[type][which]}?serviceKey=${sk}&LAWD_CD=${gu.code}&DEAL_YMD=${ym}&numOfRows=1000&pageNo=${page}`;
     const r = await fetch(url);
-    if (!r.ok) break;
     const xml = await r.text();
+    // Errors come back as resultCode (normal envelope) or returnReasonCode / returnAuthMsg (gateway envelope),
+    // e.g. 20 = not approved yet, 22 = daily limit, 30 = key not registered. "000" is OK, "03" is no data.
+    const code = xml.match(/<(?:resultCode|returnReasonCode)>\s*([^<\s]+)\s*</)?.[1];
+    if (!r.ok || (code && code !== "000" && code !== "00" && code !== "03")) {
+      const msg = xml.match(/<(?:resultMsg|returnAuthMsg|errMsg)>\s*([^<]+?)\s*</)?.[1] ?? xml.slice(0, 120);
+      console.warn(`[housing] ${type} ${which} ${gu.code} ${ym}: HTTP ${r.status}, code ${code ?? "-"}: ${msg}`);
+      break;
+    }
     const items = parseItems(xml);
     for (const it of items) {
       const name = API[type].nameKeys.map((k) => it[k]).find(Boolean) || "";
