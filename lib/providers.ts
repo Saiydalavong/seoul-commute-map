@@ -160,8 +160,17 @@ export async function tripTime(from: { lat: number; lng: number }, to: { lat: nu
 
 const SUBWAY = 1, BUS = 2, WALK = 3;
 
-export async function odsayTrip(from: { lat: number; lng: number }, to: { lat: number; lng: number }): Promise<Trip | null> {
-  if (!has.odsay()) return null;
+const tripCache = new Map<string, Promise<Trip | null>>();
+
+/** ODsay trip, cached per ~100 m start/end so repeated clicks and probes don't spend the daily quota again. */
+export function odsayTrip(from: { lat: number; lng: number }, to: { lat: number; lng: number }): Promise<Trip | null> {
+  if (!has.odsay()) return Promise.resolve(null);
+  const k = [from.lat, from.lng, to.lat, to.lng].map((x) => x.toFixed(3)).join(",");
+  if (!tripCache.has(k)) tripCache.set(k, odsayFetch(from, to).catch((e) => (tripCache.delete(k), Promise.reject(e))));
+  return tripCache.get(k)!;
+}
+
+async function odsayFetch(from: { lat: number; lng: number }, to: { lat: number; lng: number }): Promise<Trip | null> {
   const url = `https://api.odsay.com/v1/api/searchPubTransPathT?SX=${from.lng}&SY=${from.lat}&EX=${to.lng}&EY=${to.lat}&apiKey=${encodeURIComponent(env("ODSAY_API_KEY"))}`;
   const r = await fetch(url);
   if (!r.ok) return null;
@@ -170,6 +179,7 @@ export async function odsayTrip(from: { lat: number; lng: number }, to: { lat: n
   if (err) {
     // code -98: start and end are within 700 m. Walking is the answer there.
     if (String(err.code) === "-98") return { minutes: Math.ceil(700 / 70), detail: "Walk (under 700 m)", source: "odsay" };
+    console.warn(`[odsay] code ${err.code}: ${err.message ?? err.msg ?? ""}`);
     return null;
   }
   const paths = j.result?.path ?? [];
@@ -197,17 +207,35 @@ export type TransitResult = { area: Area; rays: TransitRay[] | null; kmh: number
  * at 3 distances each (24 calls, cached), find how far you get in time on each ray, and join the points.
  * Without an ODsay key we fall back to a rough circle (about 18 km/h door to door).
  */
-export async function transitArea(lat: number, lng: number, minutes: number): Promise<TransitResult> {
+const probeCache = new Map<string, Promise<TransitResult>>();
+
+/**
+ * `probe: false` skips ODsay and returns the rough circle: used when transit is not the chosen mode, so a car or walk
+ * search spends no ODsay calls (the free Basic plan allows only 30 a day). Probe results are cached per place and time.
+ */
+export function transitArea(lat: number, lng: number, minutes: number, probe = true): Promise<TransitResult> {
+  if (!probe || !has.odsay()) return Promise.resolve(transitCircle(lat, lng, minutes, has.odsay()));
+  const k = `${lat.toFixed(3)},${lng.toFixed(3)},${minutes}`;
+  if (!probeCache.has(k)) probeCache.set(k, transitProbe(lat, lng, minutes).catch((e) => (probeCache.delete(k), Promise.reject(e))));
+  return probeCache.get(k)!;
+}
+
+function transitCircle(lat: number, lng: number, minutes: number, odsayAvailable: boolean): TransitResult {
   const kmh = 18;
-  if (!has.odsay()) {
-    const radius = (kmh * minutes) / 60;
-    const ring: LngLat[] = [];
-    for (let b = 0; b <= 360; b += 10) {
-      const p = destination(lat, lng, b, radius);
-      ring.push([p.lng, p.lat]);
-    }
-    return { area: { polygons: [[ring]], method: "estimate", note: "Rough circle. Add an ODsay key for real subway and bus times." }, rays: null, kmh };
+  const radius = (kmh * minutes) / 60;
+  const ring: LngLat[] = [];
+  for (let b = 0; b <= 360; b += 10) {
+    const p = destination(lat, lng, b, radius);
+    ring.push([p.lng, p.lat]);
   }
+  const note = odsayAvailable
+    ? "Transit times in the list are rough estimates (about 18 km/h). Choose Transit to use real subway and bus times."
+    : "Rough circle. Add an ODsay key for real subway and bus times.";
+  return { area: { polygons: [[ring]], method: "estimate", note }, rays: null, kmh };
+}
+
+async function transitProbe(lat: number, lng: number, minutes: number): Promise<TransitResult> {
+  const kmh = 18;
   const bearings = [0, 45, 90, 135, 180, 225, 270, 315];
   const maxKm = Math.min(minutes * 0.42, 28);
   const jobs = bearings.flatMap((b) => [1 / 3, 2 / 3, 1].map((f) => ({ b, km: maxKm * f })));

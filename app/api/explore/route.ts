@@ -39,7 +39,7 @@ export async function POST(req: Request) {
       notes.push(`Could not get ${m} area: ${String(e)}`);
     }
   }
-  const transit = await transitArea(lat, lng, mode === "transit" ? minutes : 60);
+  const transit = await transitArea(lat, lng, mode === "transit" ? minutes : 60, mode === "transit");
   if (mode === "transit") area = transit.area;
   if (!area || !area.polygons.length) return Response.json({ error: "Could not compute the reachable area.", notes }, { status: 502 });
   if (area.note) notes.push(area.note);

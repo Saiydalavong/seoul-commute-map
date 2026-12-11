@@ -83,3 +83,11 @@ const sr: any = await (await SEARCH(new Request("http://x/api/search?q=" + encod
 assert.equal(sr.places[0].name, "강남역 2호선");
 assert.equal(sr.places[0].source, "kakao-place");
 console.log("search ok:", sr.places.map((p: any) => `${p.name} (${p.source})`));
+
+// ODsay quota: a car search makes no ODsay calls, and repeating a transit search uses the cache.
+const before = calls["api.odsay.com"];
+const car: any = await (await POST(new Request("http://x/api/explore", { method: "POST", body: JSON.stringify({ ...W, mode: "car", minutes: 30 }) }))).json();
+assert.ok(car.homes.length > 0, "car search finds homes");
+await POST(new Request("http://x/api/explore", { method: "POST", body: JSON.stringify({ ...W, mode: "transit", minutes: 30 }) }));
+assert.equal(calls["api.odsay.com"], before, "no new ODsay calls for a car search or a repeated transit search");
+console.log("odsay quota ok:", { odsayCalls: calls["api.odsay.com"] });
