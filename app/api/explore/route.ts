@@ -65,17 +65,17 @@ export async function POST(req: Request) {
   if (Math.min(bb.s) < 37.42 || bb.n > 37.71 || bb.w < 126.76 || bb.e > 127.19)
     notes.push("Housing prices cover Seoul only for now; parts of Gyeonggi and Incheon inside the area are not listed.");
 
-  // 3. Housing: real transactions (data.go.kr) placed with NCP Geocoding. Fallback: named complexes from OpenStreetMap.
+  // 3. Housing: real transactions (data.go.kr) placed with Kakao (or NCP) geocoding. Fallback: named complexes from OpenStreetMap.
   let homes: (Building & { lat: number; lng: number })[] = [];
   let housingSource = "molit";
-  if (process.env.DATA_GO_KR_KEY && has.ncp()) {
+  if (process.env.DATA_GO_KR_KEY && has.geocoder()) {
     const deals = await dealsFor(guList, types, months);
     const placed = await geocodeBuildings(groupBuildings(deals));
     homes = placed.filter((b) => pointInPolygons(b.lng!, b.lat!, area!.polygons)) as typeof homes;
     if (!deals.length) notes.push("No transactions came back from data.go.kr. Check the DATA_GO_KR_KEY and that the 6 transaction APIs are approved.");
   } else {
     housingSource = "osm";
-    notes.push("Add DATA_GO_KR_KEY and NCP keys to see prices. Showing named apartment complexes from OpenStreetMap for now.");
+    notes.push("Add DATA_GO_KR_KEY and KAKAO_REST_API_KEY to see prices. Showing named apartment complexes from OpenStreetMap for now.");
     try {
       const osm = await homesInBox(bb);
       homes = osm

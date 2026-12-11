@@ -1,5 +1,6 @@
 // Real transaction prices from MOLIT (국토교통부 실거래가) on data.go.kr, placed on the map.
 import { SEOUL_GU, type Gu } from "./seoul";
+import { geocodeAddress, has } from "./providers";
 
 export type HousingType = "apartment" | "villa" | "officetel";
 export const HOUSING_TYPES: HousingType[] = ["apartment", "villa", "officetel"];
@@ -187,11 +188,9 @@ export function groupBuildings(deals: Deal[]): Building[] {
 
 const geoCache = new Map<string, { lat: number; lng: number } | null>();
 
-/** Place buildings with NCP Geocoding (cached). Buildings without a 지번 cannot be placed and are dropped. */
+/** Place buildings with Kakao Local (or NCP) geocoding, cached. Buildings without a 지번 cannot be placed and are dropped. */
 export async function geocodeBuildings(bs: Building[], limit = 600): Promise<Building[]> {
-  const id = process.env.NCP_MAP_KEY_ID?.trim();
-  const secret = process.env.NCP_MAP_KEY?.trim();
-  if (!id || !secret) return [];
+  if (!has.geocoder()) return [];
   // Biggest buildings (most deals) first, so the cap drops the least useful ones.
   const todo = bs.filter((b) => b.dong && b.address).sort((a, b) => b.deals - a.deals).slice(0, limit);
   let i = 0;
@@ -201,11 +200,7 @@ export async function geocodeBuildings(bs: Building[], limit = 600): Promise<Bui
         const b = todo[i++];
         if (!geoCache.has(b.address)) {
           try {
-            const r = await fetch(`https://maps.apigw.ntruss.com/map-geocode/v2/geocode?query=${encodeURIComponent(b.address)}`, {
-              headers: { "x-ncp-apigw-api-key-id": id, "x-ncp-apigw-api-key": secret },
-            });
-            const a = r.ok ? (await r.json()).addresses?.[0] : null;
-            geoCache.set(b.address, a ? { lat: Number(a.y), lng: Number(a.x) } : null);
+            geoCache.set(b.address, await geocodeAddress(b.address));
           } catch {
             geoCache.set(b.address, null);
           }

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 declare global {
   interface Window {
-    naver: any;
+    kakao: any;
   }
 }
 
@@ -93,49 +93,50 @@ export default function Page() {
   const [selected, setSelected] = useState<string | null>(null);
   const [trips, setTrips] = useState<Record<string, Record<Mode, Trip> | "loading">>({});
 
-  // Load the Naver Maps JavaScript API.
+  // Load the Kakao Maps JavaScript SDK.
   useEffect(() => {
-    const key = process.env.NEXT_PUBLIC_NCP_MAP_KEY_ID;
+    const key = process.env.NEXT_PUBLIC_KAKAO_JS_KEY;
     if (!key) {
-      setMapError("Add NEXT_PUBLIC_NCP_MAP_KEY_ID to show the Naver map.");
+      setMapError("Add NEXT_PUBLIC_KAKAO_JS_KEY to show the Kakao map.");
       return;
     }
-    if (window.naver?.maps) return setMapReady(true);
+    if (window.kakao?.maps?.Map) return setMapReady(true);
     const s = document.createElement("script");
-    s.src = `https://oapi.map.naver.com/openapi/v3/maps.js?ncpKeyId=${encodeURIComponent(key)}`;
+    s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${encodeURIComponent(key)}&autoload=false`;
     s.async = true;
-    s.onload = () => setMapReady(true);
-    s.onerror = () => setMapError("Could not load the Naver map. Check the key and that this site's URL is registered in NCP.");
+    s.onload = () => {
+      if (!window.kakao?.maps) return setMapError("Kakao map sign-in failed. Check the JavaScript key, that Kakao Map is turned on for the app, and that this site's URL is registered as a Web platform domain.");
+      window.kakao.maps.load(() => setMapReady(true));
+    };
+    s.onerror = () => setMapError("Could not load the Kakao map. Check the JavaScript key and that this site's URL is registered in Kakao Developers.");
     document.head.appendChild(s);
-    (window as any).navermap_authFailure = () => setMapError("Naver map sign-in failed. Check the Client ID and the registered web service URL in NCP.");
   }, []);
 
   useEffect(() => {
     if (!mapReady || !mapEl.current || map.current) return;
-    const { maps } = window.naver;
-    map.current = new maps.Map(mapEl.current, {
-      center: new maps.LatLng(37.5665, 126.978),
-      zoom: 12,
-      zoomControl: true,
-      zoomControlOptions: { position: maps.Position.TOP_RIGHT },
-    });
+    const { maps } = window.kakao;
+    map.current = new maps.Map(mapEl.current, { center: new maps.LatLng(37.5665, 126.978), level: 8 });
+    map.current.addControl(new maps.ZoomControl(), maps.ControlPosition.TOPRIGHT);
     // Click the map to set the workplace.
-    maps.Event.addListener(map.current, "click", (e: any) => {
-      setWork({ name: "Dropped pin", address: `${e.coord.y.toFixed(5)}, ${e.coord.x.toFixed(5)}`, lat: e.coord.y, lng: e.coord.x });
+    maps.event.addListener(map.current, "click", (e: any) => {
+      const lat = e.latLng.getLat(), lng = e.latLng.getLng();
+      setWork({ name: "Dropped pin", address: `${lat.toFixed(5)}, ${lng.toFixed(5)}`, lat, lng });
     });
   }, [mapReady]);
 
   // Workplace marker.
   useEffect(() => {
     if (!map.current || !work) return;
-    const { maps } = window.naver;
+    const { maps } = window.kakao;
     workMarker.current?.setMap(null);
-    workMarker.current = new maps.Marker({
+    workMarker.current = new maps.CustomOverlay({
       position: new maps.LatLng(work.lat, work.lng),
-      map: map.current,
+      content: `<div class="work-pin">🏢 ${escapeHtml(work.name)}</div>`,
+      xAnchor: 0,
+      yAnchor: 0,
       zIndex: 1000,
-      icon: { content: `<div class="work-pin">🏢 ${escapeHtml(work.name)}</div>`, anchor: new maps.Point(0, 0) },
     });
+    workMarker.current.setMap(map.current);
     map.current.panTo(new maps.LatLng(work.lat, work.lng));
   }, [work, mapReady]);
 
@@ -172,34 +173,34 @@ export default function Page() {
   // Draw the area and the homes.
   useEffect(() => {
     if (!map.current) return;
-    const { maps } = window.naver;
+    const { maps } = window.kakao;
     overlays.current.forEach((o) => o.setMap(null));
     overlays.current = [];
     homeMarkers.current.clear();
     if (!result) return;
     const bounds = new maps.LatLngBounds();
     for (const rings of result.area.polygons) {
-      const paths = rings.map((ring) => ring.map(([x, y]) => {
+      const path = rings.map((ring) => ring.map(([x, y]) => {
         const ll = new maps.LatLng(y, x);
         bounds.extend(ll);
         return ll;
       }));
       overlays.current.push(
-        new maps.Polygon({ map: map.current, paths, fillColor: "#03c75a", fillOpacity: 0.12, strokeColor: "#03c75a", strokeWeight: 2, clickable: false }),
+        new maps.Polygon({ map: map.current, path, fillColor: "#03c75a", fillOpacity: 0.12, strokeColor: "#03c75a", strokeOpacity: 0.9, strokeWeight: 2 }),
       );
     }
     for (const h of result.homes) {
-      const m = new maps.Marker({
-        position: new maps.LatLng(h.lat, h.lng),
-        map: map.current,
-        title: h.name,
-        icon: { content: `<div class="pin" style="background:${TYPE_HEX[h.type]}"></div>`, anchor: new maps.Point(0, 0) },
-      });
-      maps.Event.addListener(m, "click", () => pick(h));
+      const el = document.createElement("div");
+      el.className = "pin";
+      el.style.background = TYPE_HEX[h.type];
+      el.title = h.name;
+      el.addEventListener("click", () => pick(h));
+      const m = new maps.CustomOverlay({ position: new maps.LatLng(h.lat, h.lng), content: el, xAnchor: 0, yAnchor: 0, clickable: true });
+      m.setMap(map.current);
       homeMarkers.current.set(h.key, m);
       overlays.current.push(m);
     }
-    if (result.area.polygons.length) map.current.fitBounds(bounds, { top: 30, right: 30, bottom: 30, left: 30 });
+    if (result.area.polygons.length) map.current.setBounds(bounds, 30, 30, 30, 30);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result, mapReady]);
 
@@ -207,7 +208,7 @@ export default function Page() {
     async (h: Home) => {
       setSelected(h.key);
       document.getElementById(`home-${cssId(h.key)}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      if (map.current) map.current.panTo(new window.naver.maps.LatLng(h.lat, h.lng));
+      if (map.current) map.current.panTo(new window.kakao.maps.LatLng(h.lat, h.lng));
       if (!work || trips[h.key]) return;
       setTrips((t) => ({ ...t, [h.key]: "loading" }));
       const r = await fetch(`/api/commute?home=${h.lat},${h.lng}&work=${work.lat},${work.lng}`);

@@ -1,4 +1,4 @@
-// Server-side calls to Naver, ODsay and the open-source services. Keys stay on the server.
+// Server-side calls to Kakao, ODsay, (optionally) Naver and the open-source services. Keys stay on the server.
 import { destination, distanceKm, type LngLat, type Mode } from "./geo";
 
 const env = (k: string) => process.env[k]?.trim() || "";
@@ -7,19 +7,60 @@ const OVERPASS = () => env("OVERPASS_URL") || "https://overpass-api.de/api/inter
 const UA = { "User-Agent": "seoul-commute-map/0.1" };
 
 export const has = {
+  kakao: () => !!env("KAKAO_REST_API_KEY"),
   naverSearch: () => !!(env("NAVER_SEARCH_CLIENT_ID") && env("NAVER_SEARCH_CLIENT_SECRET")),
   ncp: () => !!(env("NCP_MAP_KEY_ID") && env("NCP_MAP_KEY")),
   odsay: () => !!env("ODSAY_API_KEY"),
+  /** Something that can turn a Korean address into a point: Kakao (free) or NCP (optional). */
+  geocoder: () => has.kakao() || has.ncp(),
 };
 
 export type Place = { name: string; address: string; lat: number; lng: number; source: string };
 
 const stripTags = (s: string) => s.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&");
 
-/** Naver Local Search (places), then NCP Geocoding (addresses). Falls back to Photon when no Naver keys. */
+const kakao = async (path: string, params: Record<string, string | number>) => {
+  const qs = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+  const r = await fetch(`https://dapi.kakao.com${path}?${qs}`, { headers: { Authorization: `KakaoAK ${env("KAKAO_REST_API_KEY")}` } });
+  if (!r.ok) {
+    console.warn(`[kakao] ${path}: HTTP ${r.status} ${(await r.text()).slice(0, 120)}`);
+    return null;
+  }
+  return r.json();
+};
+
+/** Korean address (e.g. "서울특별시 강남구 역삼동 123") to a point. Kakao Local first, NCP Geocoding if configured. */
+export async function geocodeAddress(address: string): Promise<{ lat: number; lng: number } | null> {
+  if (has.kakao()) {
+    const j = await kakao("/v2/local/search/address.json", { query: address, size: 1 });
+    const d = j?.documents?.[0];
+    if (d) return { lat: Number(d.y), lng: Number(d.x) };
+    if (j) return null; // Kakao answered: the address was not found
+  }
+  if (has.ncp()) {
+    const r = await fetch(`https://maps.apigw.ntruss.com/map-geocode/v2/geocode?query=${encodeURIComponent(address)}`, {
+      headers: { "x-ncp-apigw-api-key-id": env("NCP_MAP_KEY_ID"), "x-ncp-apigw-api-key": env("NCP_MAP_KEY") },
+    });
+    const a = r.ok ? (await r.json()).addresses?.[0] : null;
+    if (a) return { lat: Number(a.y), lng: Number(a.x) };
+  }
+  return null;
+}
+
+/** Kakao place + address search, then Naver Local Search and NCP Geocoding if configured. Falls back to Photon. */
 export async function searchPlaces(q: string): Promise<Place[]> {
   const out: Place[] = [];
-  if (has.naverSearch()) {
+  if (has.kakao()) {
+    // Places (stations, companies, buildings), biased towards central Seoul.
+    const k = await kakao("/v2/local/search/keyword.json", { query: q, size: 5, x: 126.978, y: 37.5665, radius: 20000, sort: "accuracy" });
+    for (const d of k?.documents ?? [])
+      out.push({ name: d.place_name, address: d.road_address_name || d.address_name, lat: Number(d.y), lng: Number(d.x), source: "kakao-place" });
+    // Plain addresses ("테헤란로 152", "역삼동 737").
+    const a = await kakao("/v2/local/search/address.json", { query: q, size: 3 });
+    for (const d of a?.documents ?? [])
+      out.push({ name: d.road_address?.address_name || d.address_name, address: d.address?.address_name || d.address_name, lat: Number(d.y), lng: Number(d.x), source: "kakao-address" });
+  }
+  if (!out.length && has.naverSearch()) {
     const r = await fetch(`https://openapi.naver.com/v1/search/local.json?display=5&query=${encodeURIComponent(q)}`, {
       headers: { "X-Naver-Client-Id": env("NAVER_SEARCH_CLIENT_ID"), "X-Naver-Client-Secret": env("NAVER_SEARCH_CLIENT_SECRET") },
     });
@@ -33,7 +74,7 @@ export async function searchPlaces(q: string): Promise<Place[]> {
       }
     }
   }
-  if (has.ncp()) {
+  if (!out.length && has.ncp()) {
     const r = await fetch(`https://maps.apigw.ntruss.com/map-geocode/v2/geocode?query=${encodeURIComponent(q)}`, {
       headers: { "x-ncp-apigw-api-key-id": env("NCP_MAP_KEY_ID"), "x-ncp-apigw-api-key": env("NCP_MAP_KEY") },
     });
@@ -44,7 +85,7 @@ export async function searchPlaces(q: string): Promise<Place[]> {
     }
   }
   if (!out.length) {
-    // Free fallback so the app works before Naver keys are added.
+    // Free fallback so the app works before any search key is added.
     const r = await fetch(
       `https://photon.komoot.io/api/?limit=5&lat=37.5665&lon=126.978&bbox=126.5,37.2,127.5,37.9&q=${encodeURIComponent(q)}`,
       { headers: UA },
@@ -96,7 +137,7 @@ export async function valhallaIsochrones(lat: number, lng: number, mode: Mode, t
 
 export type Trip = { minutes: number; km?: number; detail?: string; source: string };
 
-/** One trip time. Car uses Naver Directions 5 (with traffic); transit uses ODsay; others use Valhalla. */
+/** One trip time. Transit uses ODsay; car uses NCP Directions 5 (with traffic) if configured; otherwise Valhalla. */
 export async function tripTime(from: { lat: number; lng: number }, to: { lat: number; lng: number }, mode: Mode): Promise<Trip | null> {
   if (mode === "car" && has.ncp()) {
     const url = `https://maps.apigw.ntruss.com/map-direction/v1/driving?start=${from.lng},${from.lat}&goal=${to.lng},${to.lat}&option=traoptimal`;

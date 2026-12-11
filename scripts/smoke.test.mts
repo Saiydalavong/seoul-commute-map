@@ -2,8 +2,7 @@
 // Run: npx tsx scripts/smoke.test.mts
 import assert from "node:assert/strict";
 
-process.env.NCP_MAP_KEY_ID = "id";
-process.env.NCP_MAP_KEY = "key";
+process.env.KAKAO_REST_API_KEY = "kakao";
 process.env.ODSAY_API_KEY = "odsay";
 process.env.DATA_GO_KR_KEY = "abc";
 
@@ -29,11 +28,12 @@ globalThis.fetch = (async (input: any) => {
     const d = Math.hypot(Number(u.searchParams.get("EX")) - Number(u.searchParams.get("SX")), Number(u.searchParams.get("EY")) - Number(u.searchParams.get("SY"))) * 111;
     return Response.json({ result: { path: [{ info: { totalTime: Math.round(5 + d * 2.5), totalDistance: d * 1000, payment: 1500 }, subPath: [{ trafficType: 1, lane: [{ name: "수도권 2호선" }] }] }] } });
   }
-  if (url.includes("map-direction")) return Response.json({ route: { traoptimal: [{ summary: { duration: 1_200_000, distance: 6000 } }] } });
-  if (url.includes("map-geocode")) {
-    const q = decodeURIComponent(new URL(url).searchParams.get("query")!);
+  if (host === "dapi.kakao.com") {
+    const q = new URL(url).searchParams.get("query")!;
+    if (url.includes("/keyword.json"))
+      return Response.json({ documents: [{ place_name: "강남역 2호선", road_address_name: "서울 강남구 강남대로 396", address_name: "서울 강남구 역삼동 858", x: String(W.lng), y: String(W.lat) }] });
     const off = q.includes("역삼동") ? 0.01 : q.includes("먼동") ? 0.5 : -0.01; // 먼동 is far outside the area
-    return Response.json({ addresses: [{ x: String(W.lng + off), y: String(W.lat + off) }] });
+    return Response.json({ documents: [{ address_name: q, x: String(W.lng + off), y: String(W.lat + off) }] });
   }
   if (host === "apis.data.go.kr") {
     if (!url.includes("LAWD_CD=11680")) return new Response(xml([]));
@@ -72,8 +72,14 @@ assert.equal(j.summary.find((s: any) => s.type === "apartment").buildings, 1);
 console.log("explore ok:", { districts: j.districts.length, homes: j.homes.length, commute: rae.commute, notes: j.notes, calls });
 
 const c: any = await (await GET(new Request(`http://x/api/commute?home=${rae.lat},${rae.lng}&work=${W.lat},${W.lng}`))).json();
-assert.equal(c.trips.car.source, "naver-directions");
-assert.equal(c.trips.car.minutes, 20);
+assert.equal(c.trips.car.source, "valhalla");
+assert.equal(c.trips.car.minutes, 15);
 assert.equal(c.trips.transit.source, "odsay");
 assert.equal(c.trips.walk.source, "valhalla");
 console.log("commute ok:", c.trips);
+
+const { GET: SEARCH } = await import("../app/api/search/route.ts");
+const sr: any = await (await SEARCH(new Request("http://x/api/search?q=" + encodeURIComponent("강남역")))).json();
+assert.equal(sr.places[0].name, "강남역 2호선");
+assert.equal(sr.places[0].source, "kakao-place");
+console.log("search ok:", sr.places.map((p: any) => `${p.name} (${p.source})`));
